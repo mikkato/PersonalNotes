@@ -98,12 +98,21 @@ class Session:
                                "updatedAt": it.updated_at}, mk)
 
     def _apply_cache(self, rep: dict[str, Any]) -> None:
-        """Прогон изменённых id из client.items через diff с кэшем по version (§6)."""
+        """Прогон изменённых id из client.items через diff с кэшем по version (§6).
+
+        A6 (PERF_RELIABILITY): вся пачка — в одной SQLite-транзакции (batch()):
+        раньше каждый upsert = commit+fsync (2678 ms на 200 items, Windows WAL).
+        B5-minor: dirty-строки в кэш НЕ пишутся — кэш показывает только
+        серверно-подтверждённый plaintext (окно «локальная версия под серверным
+        version» закрыто)."""
         mk = self.client.mk
-        for iid, it in self.client.items.items():
-            if self.cache.version_of(iid) != it.version or it.dirty:
-                payload = {"id": iid, "kind": it.kind, "body": it.body,
-                           "openMeta": it.open_meta, "version": it.version,
-                           "updatedAt": it.updated_at,
-                           "createdAt": self._created.get(iid)}
-                self.cache.upsert(payload, mk)
+        with self.cache.batch():
+            for iid, it in self.client.items.items():
+                if it.dirty:
+                    continue
+                if self.cache.version_of(iid) != it.version:
+                    payload = {"id": iid, "kind": it.kind, "body": it.body,
+                               "openMeta": it.open_meta, "version": it.version,
+                               "updatedAt": it.updated_at,
+                               "createdAt": self._created.get(iid)}
+                    self.cache.upsert(payload, mk)

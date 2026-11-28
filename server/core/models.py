@@ -2,6 +2,8 @@ import secrets, hashlib, uuid
 from datetime import timedelta
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.db import models
+from django.db.models.signals import pre_delete
+from django.dispatch import receiver
 from django.utils import timezone
 
 class UserManager(BaseUserManager):
@@ -52,7 +54,8 @@ class DeviceSession(models.Model):
     platform = models.CharField(max_length=20, blank=True)
     family_id = models.UUIDField(default=uuid.uuid4)
     current_hash = models.CharField(max_length=64, unique=True)
-    previous_hash = models.CharField(max_length=64, null=True, blank=True)
+    # B10 (PERF_RELIABILITY): reuse-detect ищет по previous_hash — индекс дешёв.
+    previous_hash = models.CharField(max_length=64, null=True, blank=True, db_index=True)
     previous_valid_until = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     last_used_at = models.DateTimeField(auto_now=True)
@@ -123,12 +126,36 @@ class PublishedPage(models.Model):
 class Change(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="changes")
     seq = models.BigAutoField(primary_key=True)
-    item = models.ForeignKey(Item, on_delete=models.CASCADE, related_name="changes")
+    # B5 (PERF_RELIABILITY): hard-delete больше не CASCADE-стирает событие —
+    # tombstone op="delete" переживает физическое удаление item (item=NULL),
+    # id сохраняется в item_id_snapshot.
+    item = models.ForeignKey(Item, on_delete=models.SET_NULL, null=True,
+                             related_name="changes")
+    item_id_snapshot = models.CharField(max_length=26, blank=True, default="")
     op = models.CharField(max_length=6, default="upsert")  # upsert|delete
     created_at = models.DateTimeField(auto_now_add=True)
 
 def write_change(item, op="upsert"):
     """Append-only change log entry, same transaction as item save."""
-    c = Change(user=item.user, item=item, op=op)
+    c = Change(user=item.user, item=item, op=op, item_id_snapshot=item.id)
     c.save(force_insert=True)
     return c
+
+class RefreshTokenHistory(models.Model):
+    """B6 (PERF_RELIABILITY): every SUPERSEDED refresh-token hash, per family.
+
+    previous_hash stores exactly one predecessor; without this history a stolen
+    token older than the previous rotation replays as 'unknown refresh' and the
+    family survives. RFC 9700: any replay -> kill the whole family."""
+    family_id = models.UUIDField(db_index=True)
+    token_hash = models.CharField(max_length=64, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+@receiver(pre_delete, sender=Item)
+def _tombstone_on_item_delete(sender, instance, **kwargs):
+    """B5: physical Item delete (admin/queryset) emits an op='delete' tombstone
+    before the row vanishes, so clients (MCP cache!) learn about it."""
+    if instance.pk is None or instance.user_id is None:
+        return
+    Change.objects.create(user_id=instance.user_id, item=None, op="delete",
+                          item_id_snapshot=instance.pk)

@@ -9,12 +9,68 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
 from .crypto import mk_from_password, seal_note, unseal_note
 from .merge import merge
+
+
+def merge_open_meta(base: dict, local: dict, server: dict,
+                    local_ts: str, server_ts: str,
+                    full_remote: bool = False) -> dict:
+    """B3.1 (PERF_RELIABILITY): поключевой LWW-мердж openMeta вместо
+    `om = dict(server.openMeta)`, который тиранил локальные правки
+    (sortKey/pinned/folderId) в конфликтном окне.
+
+    Ключ есть только на одной стороне -> берём его. На обеих и значения
+    совпадают -> любое. Конфликт значения -> сторона с большим updatedAt
+    (tie -> server, как merge._lww). Ключ, удалённый ЛОКАЛЬНО и не тронутый
+    сервером (сравнительно с base), остаётся удалённым. Отсутствие ключа на
+    сервере НЕ считается удалением: сервер отражает полный openMeta только на
+    PUT, а null-значения из wire-merge приходят свёрнутыми; серверные же
+    изменения/удаления существующих ключей разрешаются общим LWW ниже.
+
+    full_remote=True (review MINOR: путь 409, где сервер шлёт ПОЛНЫЙ item):
+    remote — канонический снимок, поэтому ключ, присутствующий в base и
+    ОТСУТСТВУЮЩИЙ в remote, — серверное удаление, симметричное локальному:
+    не тронутый локально (b[k] == lv) — удаляется; изменённый локально — лока
+    wins (конфликт «изменение vs удаление»). Ключи, добавленные локально и
+    отсутствующие в remote, остаются (их сервер просто не видел)."""
+    out = dict(base or {})
+    b, l, s = base or {}, local or {}, server or {}
+    keys = set(l) | set(s)
+    if full_remote:
+        keys |= set(b)
+    for k in keys:
+        lv, sv = l.get(k), s.get(k)
+        if k not in l and k not in s:
+            # full_remote: нет ни локально, ни на сервере (полный снимок) ->
+            # удаление с обеих сторон, не переживает base.
+            out.pop(k, None)
+        elif k not in l:
+            # локально ключа нет: если сервер его не менял (== base) — это
+            # локальное удаление, оно переживает; иначе сервер правит.
+            if k in b and b[k] == sv:
+                out.pop(k, None)
+            else:
+                out[k] = sv
+        elif k not in s:
+            if full_remote and k in b:
+                # сервер (полный снимок) удалил ключ: нетронутое локально
+                # удаление переживает; локальная правка поверх — лока wins.
+                if lv == b[k]:
+                    out.pop(k, None)
+                else:
+                    out[k] = lv
+            else:
+                out[k] = lv    # сервер не прислал ключ = no-change, локальный живёт
+        elif lv == sv:
+            out[k] = lv
+        else:
+            out[k] = lv if (local_ts or "") > (server_ts or "") else sv
+    return out
 
 
 def ulid(ts_ms: int | None = None) -> str:
@@ -58,6 +114,16 @@ class SyncClient:
     cursor: int = 0
     transport: Any = None      # optional httpx transport (tests / custom)
     _mk: bytes | None = None
+    # B3.2 (PERF_RELIABILITY): crash-safe ghosts. SyncClient — in-memory;
+    # ghost_persister (если задан) вызывается при КАЖДОМ изменении ghost'а
+    # (item_id, (envelope, openMeta, version), updatedAt); при удалении item
+    # tombstone'ом — (item_id, None, updatedAt): caller обязан стереть строку
+    # ghost'а из своей БД (M2 Flutter: SQLite, PRAGMA synchronous=FULL для outbox).
+    # on_page_committed (если задан) вызывается с новым cursor после того, как
+    # СТРАНИЦА изменений полностью применена — caller пишет cursor в тот же
+    # SQLite-txn, что и items: «apply + cursor» атомарны (B3.3).
+    ghost_persister: Callable[[str, tuple | None, str], None] | None = None
+    on_page_committed: Callable[[int], None] | None = None
 
     def __post_init__(self) -> None:
         if self.password is not None:
@@ -136,6 +202,14 @@ class SyncClient:
         self._dec_cache[item_id] = (t, m, it.updated_at)
         return t, m
 
+    # ---- ghost storage (B3.2) ----
+    def _set_ghost(self, item_id: str, env: str, om: dict, ver: int,
+                   updated: str) -> None:
+        self.ghosts[item_id] = (env, om, ver)
+        self._ghost_updated[item_id] = updated
+        if self.ghost_persister is not None:
+            self.ghost_persister(item_id, (env, om, ver), updated)
+
     # ---- push (§6) ----
     def push(self) -> dict[str, Any]:
         """Push every dirty item; 409 -> 3-way merge with server item, re-PUT."""
@@ -164,7 +238,9 @@ class SyncClient:
                 continue
             if r.status_code == 409:
                 server = r.json()["server"]
-                merged = self._merge_with_server(item_id, server)
+                # 409 answer carries the FULL server item -> deletion-aware merge
+                merged = self._merge_with_server(item_id, server,
+                                                 full_remote=True)
                 if merged["flags"].get("textConflict"):
                     report["conflicted"].append(item_id)
                 else:
@@ -180,7 +256,8 @@ class SyncClient:
             r.raise_for_status()
         return report
 
-    def _merge_with_server(self, item_id: str, server: dict) -> dict:
+    def _merge_with_server(self, item_id: str, server: dict,
+                           full_remote: bool = False) -> dict:
         it = self.items[item_id]
         g_env, g_om, g_ver = self.ghosts.get(
             item_id, (it.body, it.open_meta, it.synced_version))
@@ -193,7 +270,14 @@ class SyncClient:
                   {"text": l_text, "meta": l_meta, "updatedAt": l_u or it.updated_at},
                   {"text": r_text, "meta": r_meta,
                    "updatedAt": server.get("updatedAt", "")})
-        om = dict(server.get("openMeta") or {})
+        # B3.1: поключевой LWW вместо `om = dict(server.openMeta)` (тиранил
+        # локальные sortKey/pinned/folderId в конфликтном окне).
+        # full_remote: на 409 сервер шлёт ПОЛНЫЙ item (PROTOCOL §4), поэтому
+        # отсутствие ключа в remote = серверное удаление (review MINOR).
+        om = merge_open_meta(g_om, it.open_meta,
+                             server.get("openMeta") or {},
+                             it.updated_at, server.get("updatedAt", ""),
+                             full_remote=full_remote)
         self.set_note(item_id, m["text"], m["meta"], open_meta=om)
         it.synced_version = server["version"]  # re-PUT If-Match on server version
         return m
@@ -204,9 +288,8 @@ class SyncClient:
         it.synced_version = server["version"]
         it.dirty = False
         it.open_meta = server.get("openMeta", it.open_meta)
-        env, om, ver = it.body, it.open_meta, it.version
-        self.ghosts[item_id] = (env, om, ver)
-        self._ghost_updated[item_id] = server.get("updatedAt", "")
+        self._set_ghost(item_id, it.body, it.open_meta, it.version,
+                        server.get("updatedAt", ""))
 
     # ---- pull (§6) ----
     def pull(self) -> dict[str, Any]:
@@ -217,10 +300,32 @@ class SyncClient:
                                headers=self._headers())
             r.raise_for_status()
             d = r.json()
-            for ch in d["changes"]:
-                self.cursor = ch["seq"]
+            changes = d.get("changes") or []
+            if not changes:
+                break
+            for ch in changes:
                 s = ch["item"]
                 item_id = s["id"]
+                if ch.get("op") == "delete":
+                    # B5-контракт: tombstone hard-delete — убираем item из модели.
+                    stale = self.items.get(item_id)
+                    # Review MINOR (4): tombstone поверх не-аканутых локальных
+                    # правок — это конфликт, он обязан быть виден caller'у.
+                    if stale is not None and stale.dirty:
+                        report["conflicted"].append(item_id)
+                    self.items.pop(item_id, None)
+                    was_ghost = self.ghosts.pop(item_id, None) is not None
+                    self._ghost_updated.pop(item_id, None)
+                    self._dec_cache.pop(item_id, None)
+                    # Review MINOR (3): ghost удалён — persister обязан узнать
+                    # об удалении (сигнал None вместо ghost-кортежа), иначе
+                    # перезапуск resurrect'ит призрака из своей БД.
+                    if (was_ghost or stale is not None) and \
+                            self.ghost_persister is not None:
+                        self.ghost_persister(item_id, None,
+                                             s.get("updatedAt", ""))
+                    self.cursor = ch["seq"]
+                    continue
                 it = self.items.get(item_id)
                 if it is not None and it.dirty:
                     merged = self._merge_with_server(item_id, s)
@@ -228,24 +333,37 @@ class SyncClient:
                     it2.synced_version = it2.synced_version  # stays dirty
                     (report["conflicted"] if merged["flags"].get("textConflict")
                      else report["merged"]).append(item_id)
-                    continue
-                if it is None:
+                elif it is None:
                     it = LocalItem(item_id, s.get("kind", "note"), s["body"],
                                    s.get("openMeta") or {}, s["version"],
                                    s["version"], s.get("updatedAt", ""))
                     self.items[item_id] = it
+                    self._set_ghost(item_id, it.body, it.open_meta, it.version,
+                                    s.get("updatedAt", ""))
+                    self._dec_cache.pop(item_id, None)
+                    report["applied"].append(item_id)
                 else:
                     it.body, it.open_meta = s["body"], s.get("openMeta") or {}
                     it.version = it.synced_version = s["version"]
                     it.updated_at = s.get("updatedAt", it.updated_at)
-                self.ghosts[item_id] = (it.body, it.open_meta, it.version)
-                self._ghost_updated[item_id] = s.get("updatedAt", "")
-                self._dec_cache.pop(item_id, None)
-                report["applied"].append(item_id)
-            if d["nextCursor"] == self.cursor or not d["changes"]:
-                self.cursor = d["nextCursor"]
+                    self._set_ghost(item_id, it.body, it.open_meta, it.version,
+                                    s.get("updatedAt", ""))
+                    self._dec_cache.pop(item_id, None)
+                    report["applied"].append(item_id)
+                # B3.3: cursor ДВИГАЕТСЯ ПОСЛЕ применения item, не до.
+                self.cursor = ch["seq"]
+            # B4: consume ALL pages — уходим только когда страница пуста.
+            # (старое условие `nextCursor == self.cursor` было истинно всегда,
+            #  и while-цикл был недостижим: одна страница за вызов.)
+            nxt = d.get("nextCursor", self.cursor)
+            if nxt > self.cursor:
+                self.cursor = nxt
+            if self.on_page_committed is not None:
+                # страница целиком применена — caller фиксирует cursor в своей
+                # БД атомарно с items.
+                self.on_page_committed(self.cursor)
+            if len(changes) < 200:
                 break
-            self.cursor = d["nextCursor"]
         return report
 
     def sync(self) -> dict[str, Any]:

@@ -5,6 +5,7 @@ ghost/synced_version/dirty живут в памяти SyncClient; кэш — п�
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -62,6 +63,48 @@ class LocalCache:
             os.chmod(p, 0o600)      # plaintext lives here; POSIX-only
         except OSError:
             pass
+        self._depth = 0             # A6: вложенные batch() транзакции сворачиваются в одну
+
+    @contextlib.contextmanager
+    def batch(self):
+        """A6 (PERF_RELIABILITY): одна SQLite-транзакция на пачку upsert/delete.
+
+        `with conn:` делает commit на КАЖДЫЙ вызов — pull 200 items стоил
+        200×fsync (~13 мс/commit на Windows WAL, 2678 ms замер). Внутри batch()
+        все upsert/replace_fts_row/delete накапливаются и коммитятся один раз.
+
+        Исключение внутри пачки (review MAJOR: раньше finally коммитил и при
+        exception — полуприменённая пачка персистилась) -> на внешнем уровне
+        делается rollback: ни один item пачки не переживает ошибку."""
+        self._depth += 1
+        ok = False
+        try:
+            yield self
+            ok = True
+        finally:
+            self._depth -= 1
+            if self._depth == 0:
+                if ok:
+                    self._conn.commit()
+                else:
+                    self._conn.rollback()
+
+    @contextlib.contextmanager
+    def _write(self):
+        """with-self-idiom, дружащий с batch(): commit только на внешнем уровне,
+        rollback на внешнем уровне при исключении (см. batch())."""
+        self._depth += 1
+        ok = False
+        try:
+            yield self._conn
+            ok = True
+        finally:
+            self._depth -= 1
+            if self._depth == 0:
+                if ok:
+                    self._conn.commit()
+                else:
+                    self._conn.rollback()
 
     def close(self) -> None:
         self._conn.close()
@@ -119,7 +162,7 @@ class LocalCache:
                     title = body.get("name") or ""
             except SealError:
                 pass
-        with self._conn:
+        with self._write():
             self._conn.execute(
                 """INSERT INTO items(id,kind,envelope,open_meta,version,updated_at,
                      title,text,tags,folder_id,deleted,meta,created_at)
@@ -140,12 +183,12 @@ class LocalCache:
                 self.replace_fts_row(iid, title or "", text or "")
 
     def delete(self, item_id: str) -> None:
-        with self._conn:
+        with self._write():
             self._conn.execute("DELETE FROM items WHERE id=?", (item_id,))
             self._conn.execute("DELETE FROM items_fts WHERE id=?", (item_id,))
 
     def replace_fts_row(self, item_id: str, title: str, text: str) -> None:
-        with self._conn:
+        with self._write():
             self._conn.execute("DELETE FROM items_fts WHERE id=?", (item_id,))
             self._conn.execute(
                 "INSERT INTO items_fts(id,title,text) VALUES(?,?,?)",
@@ -181,19 +224,32 @@ class LocalCache:
                    folderId: str | None = None, tag: str | None = None,
                    includeTrashed: bool = False,
                    sort: str = "updated") -> list[dict[str, Any]]:
-        q = "SELECT * FROM items WHERE kind='note'"
+        """A6 (PERF_RELIABILITY): pinned-first + sort-key + LIMIT — в SQL
+        (ORDER BY ... LIMIT = 8.4 ms против 178 ms на 20k при Python-сортировке
+        всей таблицы). pinned читается из sealedMeta (json_extract), tag — через
+        json_each(tags); семантика (pinned-first, DESC по ключу, created=
+        COALESCE(created_at, updated_at)) сохранена."""
+        sort_col = {"updated": "updated_at", "created": "createdAt",
+                    "title": "title"}[sort]
+        q = ("SELECT *, COALESCE(created_at, updated_at) AS createdAt, "
+             "COALESCE(json_extract(meta, '$.pinned'), 0) AS pinned_sql "
+             "FROM items WHERE kind='note'")
         args: list[Any] = []
         if not includeTrashed:
             q += " AND deleted=0"
         if folderId:
             q += " AND folder_id=?"
             args.append(folderId)
+        if tag:
+            q += " AND EXISTS (SELECT 1 FROM json_each(items.tags) WHERE value=?)"
+            args.append(tag)
+        q += (f" ORDER BY pinned_sql DESC, COALESCE({sort_col},'') DESC,"
+              " id ASC LIMIT ? OFFSET ?")
+        args.extend([int(limit), int(offset)])
         rows = self._conn.execute(q, args).fetchall()
         out = []
         for row in rows:
             tags = json.loads(row["tags"] or "[]")
-            if tag and tag not in tags:
-                continue
             keys = row.keys()
             meta = json.loads(row["meta"]) if ("meta" in keys and row["meta"]) else {}
             out.append({"id": row["id"],
@@ -203,14 +259,9 @@ class LocalCache:
                         "markdown": bool(meta.get("markdown", True)),
                         "deleted": bool(row["deleted"]),
                         "updatedAt": row["updated_at"],
-                        "createdAt": (row["created_at"] if "created_at" in keys
-                                      else None) or row["updated_at"],
+                        "createdAt": row["createdAt"],
                         "version": row["version"]})
-        key = {"updated": "updatedAt", "created": "createdAt",
-               "title": "title"}[sort]
-        # pinned-first, затем выбранный ключ (оба — убыв.: закреплённые сверху)
-        out.sort(key=lambda d: (d["pinned"], d[key] or ""), reverse=True)
-        return out[offset:offset + limit]
+        return out
 
     def search(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
         match = sanitize_fts_query(query)
