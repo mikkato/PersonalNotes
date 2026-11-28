@@ -22,4 +22,4 @@ ENV UV_CACHE_DIR=/tmp/uv-cache
 VOLUME /data
 EXPOSE 8000
 ENTRYPOINT ["/entrypoint.sh"]
-CMD ["uv","run","uvicorn","pnserver.asgi:application","--host","0.0.0.0","--port","8000","--workers","1","--threads","8","--proxy-headers","--forwarded-allow-ips","*"]
+CMD ["uv","run","uvicorn","pnserver.asgi:application","--host","0.0.0.0","--port","8000","--workers","1","--proxy-headers","--forwarded-allow-ips","*"]
