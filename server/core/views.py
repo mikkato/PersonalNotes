@@ -2,7 +2,7 @@ import asyncio, base64, functools, json, time
 from datetime import timedelta
 from django.conf import settings
 from django.db import OperationalError, transaction
-from django.db.models import Max
+from django.db.models import Max, Prefetch
 from django.db.models.functions import Mod
 from django.http import JsonResponse, HttpResponse, StreamingHttpResponse
 from django.utils import timezone
@@ -228,6 +228,18 @@ def logout(request):
 
 # ---------- sync ----------
 
+def _published_slug(it: Item):
+    """M3: read-only slug активной PublishedPage (или None). На bulk-путях
+    используется prefetch to_attr='_pub_pages' (см. items_collection/changes) —
+    без N+1; на одиночных ответах — один точечный запрос."""
+    pages = getattr(it, "_pub_pages", None)
+    if pages is not None:
+        return pages[0].slug if pages else None
+    pp = PublishedPage.objects.filter(item=it).values_list("slug",
+                                                          flat=True).first()
+    return pp
+
+
 def _item_payload(it: Item, seq=None):
     """A1 (PERF_RELIABILITY): seq передаётся из контекста (Change.seq / annotate) —
     больше никакого `it.changes.order_by('-seq').first()` на каждую строку (N+1)."""
@@ -236,6 +248,7 @@ def _item_payload(it: Item, seq=None):
             "body": body_b64,
             "version": it.version, "seq": seq,
             "deleted": it.deleted,
+            "publishedSlug": _published_slug(it),
             "createdAt": it.created_at.isoformat(), "updatedAt": it.updated_at.isoformat()}
 
 def _conflict_payload(it: Item):
@@ -251,8 +264,11 @@ def items_collection(request):
             return bad
         # A2: пустой select_related()/prefetch_related('changes') — no-op при N+1
         # внутри _item_payload; одним annotate(Max) закрываем seq для всех строк.
+        # M3: to_attr-prefetch slug'ов — publishedSlug без N+1 на строку.
         qs = (request.user.items
               .annotate(max_seq=Max("changes__seq"))
+              .prefetch_related(Prefetch(
+                  "published_pages", to_attr="_pub_pages"))
               .order_by("id"))
         return JsonResponse({"items": [_item_payload(i, i.max_seq) for i in qs]})
     bad = require_scope(request, "write")
@@ -453,7 +469,10 @@ def changes(request):
     # прямо из Change — без per-row запроса в _item_payload (203 query -> 2).
     # B5: tombstone-строки (item=NULL, hard-delete) отдаются как {id, без тела}.
     qs = (Change.objects.filter(user=request.user, seq__gt=cursor)
-          .select_related("item").order_by("seq")[:limit])
+          .select_related("item")
+          .prefetch_related(Prefetch("item__published_pages",
+                                     to_attr="_pub_pages"))
+          .order_by("seq")[:limit])
     out = []
     for c in qs:
         if c.item is None:
