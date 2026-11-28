@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- launcher background = app seed accent (brief §1 ThemeSeed) -->
+    <color name="ic_launcher_background">#2F6FED</color>
+</resources>

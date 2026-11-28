@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../crypto/session.dart';
@@ -74,49 +75,59 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Разблокировка')),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420),
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: FadeTransition(
-              opacity: _shake.view,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  TextField(
-                    key: const Key('unlock-password'),
-                    controller: _pw,
-                    obscureText: true,
-                    enabled: !_busy,
-                    decoration: const InputDecoration(labelText: 'Пароль'),
-                    onSubmitted: (_) => _unlock(),
+    // brief §2.5: back on the unlock gate exits the app (nothing to go back to)
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) SystemNavigator.pop();
+      },
+      child: Scaffold(
+        appBar: AppBar(title: const Text('Разблокировка')),
+        body: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: FadeTransition(
+                  opacity: _shake.view,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      TextField(
+                        key: const Key('unlock-password'),
+                        controller: _pw,
+                        obscureText: true,
+                        enabled: !_busy,
+                        textInputAction: TextInputAction.done,
+                        decoration: const InputDecoration(labelText: 'Пароль'),
+                        onSubmitted: (_) => _unlock(),
+                      ),
+                      if (_busy) ...[
+                        const SizedBox(height: 24),
+                        const CircularProgressIndicator(),
+                        const SizedBox(height: 12),
+                        const Text('Это займёт ~10 секунд…',
+                            key: Key('unlock-spinner-label')),
+                      ],
+                      if (_error != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Text(_error!,
+                              style: TextStyle(
+                                  color: Theme.of(context).colorScheme.error)),
+                        ),
+                      if (!_busy) ...[
+                        const SizedBox(height: 16),
+                        FilledButton(
+                          key: const Key('unlock-submit'),
+                          onPressed: _unlock,
+                          child: const Text('Разблокировать'),
+                        ),
+                      ],
+                    ],
                   ),
-                  if (_busy) ...[
-                    const SizedBox(height: 24),
-                    const CircularProgressIndicator(),
-                    const SizedBox(height: 12),
-                    const Text('Это займёт ~10 секунд…',
-                        key: Key('unlock-spinner-label')),
-                  ],
-                  if (_error != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Text(_error!,
-                          style: TextStyle(
-                              color: Theme.of(context).colorScheme.error)),
-                    ),
-                  if (!_busy) ...[
-                    const SizedBox(height: 16),
-                    FilledButton(
-                      key: const Key('unlock-submit'),
-                      onPressed: _unlock,
-                      child: const Text('Разблокировать'),
-                    ),
-                  ],
-                ],
+                ),
               ),
             ),
           ),

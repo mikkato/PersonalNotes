@@ -42,6 +42,7 @@ dependencies:
 
   pncore:
     path: ../pn-core/dart
+  flutter_slidable: ^5.2.0
 
 dev_dependencies:
   flutter_test:

@@ -1,10 +1,19 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_slidable/flutter_slidable.dart';
+import 'package:intl/intl.dart';
 import 'package:pncore/pncore.dart' as core;
 
 import '../../db/dao.dart';
 import '../../state/providers.dart';
 import '../widgets/tag_chips.dart';
+
+/// Brief dp/sp table (FROZEN): row 68dp min / gutter 16 / sticky header 32 /
+/// title 15sp w600 / preview 13sp / meta 12sp.
+const double kRowMinHeight = 68;
+const double kGutter = 16;
+const double kSectionHeaderHeight = 32;
 
 class NotesListScreen extends ConsumerStatefulWidget {
   final String? selectedId;
@@ -24,11 +33,57 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
     super.dispose();
   }
 
+  void _trashWithUndo(NoteRow n) async {
+    HapticFeedback.mediumImpact(); // brief §4.3: dismiss-to-trash
+    await moveToTrash(ref, n);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        // brief §2.2: floating, 5s, undo
+        key: const Key('trash-undo-snackbar'),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 5),
+        content: Text(
+            '«${n.title.isEmpty ? 'Без названия' : n.title}» — в корзине'),
+        action: SnackBarAction(
+          label: 'Отменить',
+          onPressed: () => restoreNote(ref, n),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _togglePin(NoteRow n) async {
+    HapticFeedback.selectionClick(); // brief §4.3: pin toggle
+    await togglePin(ref, n);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(notesProvider);
+    // anti-jank (brief §6.5): per-slice .select() so sync/tag churn doesn't
+    // rebuild rows that did not change.
+    final loading = ref.watch(notesProvider.select((s) => s.loading));
+    final all = ref.watch(notesProvider.select((s) => s.notes));
+    final snippets = ref.watch(notesProvider.select((s) => s.snippets));
     final notifier = ref.read(notesProvider.notifier);
     final tags = ref.watch(tagsProvider);
+    final previewLines =
+        ref.watch(settingsProvider.select((s) => s.previewLines));
+
+    final pinned = all.where((n) => n.pinned).toList();
+    final rest = all.where((n) => !n.pinned).toList();
+
+    Widget row(NoteRow n) => NoteRowTile(
+          key: ValueKey('tile-${n.id}'),
+          note: n,
+          snippet: snippets[n.id],
+          selected: widget.selectedId == n.id,
+          previewLines: previewLines,
+          onTap: () => widget.onSelect(n.id),
+          onPin: () => _togglePin(n),
+          onTrash: () => _trashWithUndo(n),
+        );
+
     return Scaffold(
       appBar: AppBar(
         title: SizedBox(
@@ -48,6 +103,7 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
           PopupMenuButton<SortMode>(
             key: const Key('sort-menu'),
             icon: const Icon(Icons.sort),
+            tooltip: 'Сортировка',
             onSelected: notifier.setSort,
             itemBuilder: (_) => const [
               PopupMenuItem(value: SortMode.modifiedDesc, child: Text('Измен.: ↓')),
@@ -60,6 +116,7 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
           ),
           PopupMenuButton<String>(
             icon: const Icon(Icons.folder_outlined),
+            tooltip: 'Папка',
             onSelected: (v) => notifier.setFolderFilter(v == '__all__' ? null : (v.isEmpty ? '' : v)),
             itemBuilder: (_) => [
               const PopupMenuItem(value: '__all__', child: Text('Все папки')),
@@ -70,9 +127,13 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
           ),
           IconButton(
             icon: const Icon(Icons.label_outline),
+            tooltip: 'Теги',
             onPressed: () async {
               final picked = await showModalBottomSheet<Set<String>>(
                 context: context,
+                showDragHandle: true, // brief §2.4 M3 sheet
+                useSafeArea: true,
+                isScrollControlled: true,
                 builder: (_) => _TagFilterSheet(
                     tags: tags.map((t) => t.title).toList(),
                     initial: notifier.tagFilter),
@@ -82,71 +143,254 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
           ),
         ],
       ),
-      body: state.loading
+      body: loading
           ? const Center(child: CircularProgressIndicator())
-          : ListView.builder(
-              key: const Key('notes-list'),
-              itemCount: state.notes.length,
-              itemBuilder: (context, i) {
-                final n = state.notes[i];
-                final snippet = state.snippets[n.id];
-                return Dismissible(
-                  key: ValueKey('swipe-${n.id}'),
-                  direction: DismissDirection.horizontal,
-                  background: Container(
-                      color: Colors.amber.withValues(alpha: 0.3),
-                      alignment: Alignment.centerLeft,
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      child: const Icon(Icons.push_pin)),
-                  secondaryBackground: Container(
-                      color: Colors.red.withValues(alpha: 0.3),
-                      alignment: Alignment.centerRight,
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      child: const Icon(Icons.delete_outline)),
-                  confirmDismiss: (dir) async {
-                    if (dir == DismissDirection.startToEnd) {
-                      await togglePin(ref, n);
-                    } else {
-                      await moveToTrash(ref, n);
-                    }
-                    return false;
-                  },
-                  child: ListTile(
-                    key: Key('note-${n.id}'),
-                    selected: widget.selectedId == n.id,
-                    title: Row(
-                      children: [
-                        if (n.pinned)
-                          const Padding(
-                              padding: EdgeInsets.only(right: 4),
-                              child: Icon(Icons.push_pin, size: 14)),
-                        Expanded(
-                            child: Text(n.title.isEmpty ? 'untitled' : n.title,
-                                maxLines: 1, overflow: TextOverflow.ellipsis)),
-                      ],
+          // SlidableAutoCloseBehavior: one open swipe at a time (FROZEN §2.2)
+          : SlidableAutoCloseBehavior(
+              child: CustomScrollView(
+                key: const Key('notes-list'),
+                // brief §5.3: scroll position survives process death
+                restorationId: 'noteList',
+                slivers: [
+                  if (pinned.isNotEmpty) ...[
+                    const SliverPersistentHeader(
+                      pinned: true,
+                      delegate: _SectionHeaderDelegate('Закреплённые'),
                     ),
-                    subtitle: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (snippet != null)
-                          HtmlSnippet(text: snippet)
-                        else
-                          Text(previewOf(n.text,
-                              ref.read(settingsProvider).previewLines),
-                              maxLines: ref.read(settingsProvider).previewLines,
-                              overflow: TextOverflow.ellipsis),
-                        if (n.tags.isNotEmpty) TagChips(tags: n.tags),
-                      ],
+                    SliverList(
+                      key: const PageStorageKey<String>('list-pinned'),
+                      delegate: SliverChildBuilderDelegate(
+                        (context, i) => row(pinned[i]),
+                        childCount: pinned.length,
+                      ),
                     ),
-                    trailing: n.dirty
-                        ? const Icon(Icons.sync, size: 16)
-                        : null,
-                    onTap: () => widget.onSelect(n.id),
+                  ],
+                  SliverList(
+                    key: const PageStorageKey<String>('list-rest'),
+                    delegate: SliverChildBuilderDelegate(
+                      (context, i) => row(rest[i]),
+                      childCount: rest.length,
+                    ),
                   ),
-                );
-              },
+                ],
+              ),
             ),
     );
+  }
+}
+
+/// Sticky 32dp section header (brief §2.1: «Закреплённые»).
+class _SectionHeaderDelegate extends SliverPersistentHeaderDelegate {
+  final String title;
+  const _SectionHeaderDelegate(this.title);
+
+  @override
+  double get minExtent => kSectionHeaderHeight;
+  @override
+  double get maxExtent => kSectionHeaderHeight;
+
+  @override
+  Widget build(
+      BuildContext context, double shrinkOffset, bool overlapsContent) {
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      // opaque so rows scroll under it; elevation 0 (brief §6.7 no shadows)
+      color: cs.surfaceContainerLow,
+      elevation: 0,
+      child: Container(
+        alignment: Alignment.centerLeft,
+        padding: const EdgeInsets.symmetric(horizontal: kGutter),
+        child: Text(
+          title,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: cs.onSurfaceVariant,
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  bool shouldRebuild(_SectionHeaderDelegate oldDelegate) =>
+      oldDelegate.title != title;
+}
+
+/// Row: flutter_slidable (swipe-left=trash+undo, swipe-right=pin bounce),
+/// 68dp minHeight, 16dp gutter, long-press menu duplicates swipe actions
+/// (WCAG — swipe never the only path, brief §2.2).
+class NoteRowTile extends StatelessWidget {
+  final NoteRow note;
+  final String? snippet;
+  final bool selected;
+  final int previewLines;
+  final VoidCallback onTap;
+  final VoidCallback onPin;
+  final VoidCallback onTrash;
+  const NoteRowTile({
+    super.key,
+    required this.note,
+    required this.snippet,
+    required this.selected,
+    required this.previewLines,
+    required this.onTap,
+    required this.onPin,
+    required this.onTrash,
+  });
+
+  static final _dateFmt = DateFormat('dd.MM.yyyy');
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Slidable(
+      key: ValueKey('swidable-${note.id}'),
+      groupTag: 'notes',
+      // swipe RIGHT (startToEnd): pin — secondaryContainer, bounce, no dismiss
+      startActionPane: ActionPane(
+        motion: const DrawerMotion(),
+        extentRatio: 0.25,
+        children: [
+          SlidableAction(
+            key: const Key('swipe-pin'),
+            onPressed: (_) => onPin(),
+            backgroundColor: cs.secondaryContainer,
+            foregroundColor: cs.onSecondaryContainer,
+            icon: note.pinned ? Icons.push_pin : Icons.push_pin_outlined,
+            label: note.pinned ? 'Открепить' : 'Закрепить',
+          ),
+        ],
+      ),
+      // swipe LEFT (endToStart): trash — errorContainer + undo snackbar
+      endActionPane: ActionPane(
+        motion: const DrawerMotion(),
+        extentRatio: 0.25,
+        children: [
+          SlidableAction(
+            key: const Key('swipe-trash'),
+            onPressed: (_) => onTrash(),
+            backgroundColor: cs.errorContainer,
+            foregroundColor: cs.onErrorContainer,
+            icon: Icons.delete_outline,
+            label: 'Корзина',
+          ),
+        ],
+      ),
+      child: ConstrainedBox(
+        // minHeight, not fixed height — survives 200% textScaler (brief §2.1)
+        constraints: const BoxConstraints(minHeight: kRowMinHeight),
+        child: InkWell(
+          key: Key('note-${note.id}'),
+          onTap: onTap,
+          // long-press = accessible equivalent of the swipes (brief §2.2)
+          onLongPress: () {
+            HapticFeedback.mediumImpact();
+            showMenu<void>(
+              context: context,
+              position: const RelativeRect.fromLTRB(kGutter, 0, 0, 0),
+              items: [
+                PopupMenuItem(
+                  key: const Key('menu-pin'),
+                  onTap: onPin,
+                  child: Text(note.pinned ? 'Открепить' : 'Закрепить'),
+                ),
+                PopupMenuItem(
+                  key: const Key('menu-trash'),
+                  onTap: onTrash,
+                  child: const Text('В корзину'),
+                ),
+              ],
+            );
+          },
+          child: ColoredBox(
+            // translucent fill via color — never Opacity (brief §6.1 saveLayer)
+            color: selected
+                ? cs.primaryContainer.withValues(alpha: 0.35)
+                : Colors.transparent,
+            child: Padding(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: kGutter, vertical: 8),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text.rich(
+                    TextSpan(
+                      children: [
+                        if (note.pinned) ...[
+                          WidgetSpan(
+                            alignment: PlaceholderAlignment.middle,
+                            child: Icon(Icons.push_pin,
+                                size: 14, color: cs.onSurfaceVariant),
+                          ),
+                          const WidgetSpan(child: SizedBox(width: 4)),
+                        ],
+                        TextSpan(
+                          text: note.title.isEmpty
+                              ? 'Без названия'
+                              : note.title,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            fontStyle: note.title.isEmpty
+                                ? FontStyle.italic
+                                : FontStyle.normal,
+                            color: note.title.isEmpty
+                                ? cs.onSurfaceVariant
+                                : cs.onSurface,
+                          ),
+                        ),
+                      ],
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  if (snippet != null)
+                    HtmlSnippet(text: snippet!)
+                  else if (previewLines > 0 && note.text.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        previewOf(note.text, previewLines),
+                        maxLines: previewLines,
+                        overflow: TextOverflow.ellipsis,
+                        style:
+                            TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
+                      ),
+                    ),
+                  // meta line: дата + теги (12sp)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Row(
+                      children: [
+                        Text(_metaDate(note.updatedAt),
+                            style: TextStyle(
+                                fontSize: 12, color: cs.onSurfaceVariant)),
+                        if (note.tags.isNotEmpty) ...[
+                          const SizedBox(width: 8),
+                          Expanded(child: TagChips(tags: note.tags)),
+                        ],
+                        if (note.dirty) ...[
+                          const SizedBox(width: 4),
+                          Icon(Icons.sync,
+                              size: 14, color: cs.onSurfaceVariant),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  static String _metaDate(String iso) {
+    final d = DateTime.tryParse(iso);
+    return d == null ? '' : _dateFmt.format(d.toLocal());
   }
 }
 

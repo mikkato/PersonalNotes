@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../state/providers.dart';
@@ -19,6 +20,7 @@ class TrashScreen extends ConsumerWidget {
           ? const Center(child: Text('Пусто'))
           : ListView.builder(
               key: const Key('trash-list'),
+              restorationId: 'trashList', // brief §5.3 scroll restore
               itemCount: trashed.length,
               itemBuilder: (context, i) {
                 final n = trashed[i];
@@ -48,9 +50,11 @@ class TrashScreen extends ConsumerWidget {
       floatingActionButton: trashed.isEmpty
           ? null
           : TextButton(
-              key: const Key('trash-empty'),
-              onPressed: () async {
-                for (final n in trashed) {
+            key: const Key('trash-empty'),
+            onPressed: () async {
+              // brief §4.3: destructive confirmed = heavyImpact
+              HapticFeedback.heavyImpact();
+              for (final n in trashed) {
                   await ref.read(daoProvider).deleteItem(n.id);
                 }
                 await ref.read(notesProvider.notifier).refresh();
