@@ -152,6 +152,24 @@ def test_publish_and_public_page(user_client):
     # publish requires auth
     assert c.get("/p/nothing/").status_code == 404
 
+def test_published_slug_exposed(user_client):
+    """M3: publishedSlug — read-only поле item-payload; NULL до publish,
+    slug после, NULL после unpublish; видно и в /api/sync/changes."""
+    c, h, _ = user_client
+    it = make_note(c, h)
+    assert it["publishedSlug"] is None
+    r = c.post(f"/api/items/{it['id']}/publish",
+               {"slug": "sluggy", "snapshotHtml": "<p>x</p>"},
+               content_type="application/json", **h)
+    assert r.status_code == 200
+    items = c.get("/api/items", **h).json()["items"]
+    assert next(i for i in items if i["id"] == it["id"])["publishedSlug"] == "sluggy"
+    ch = c.get("/api/sync/changes?cursor=0", **h).json()["changes"][-1]["item"]
+    assert ch["publishedSlug"] == "sluggy"
+    c.delete(f"/api/items/{it['id']}/publish", content_type="application/json", **h)
+    items = c.get("/api/items", **h).json()["items"]
+    assert next(i for i in items if i["id"] == it["id"])["publishedSlug"] is None
+
 def test_publish_slug_conflict(user_client):
     c, h, _ = user_client
     a = make_note(c, h)
