@@ -1,0 +1,400 @@
+import 'dart:convert';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:pncore/pncore.dart' as core;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../db/dao.dart';
+import '../db/database.dart';
+import '../crypto/session.dart';
+import '../sync/io_transport.dart';
+import '../sync/orchestrator.dart';
+
+/// Global wiring (design §6/§7). Widgets use these providers.
+
+final databaseProvider = Provider<AppDatabase>((ref) {
+  throw UnimplementedError('overridden in main');
+});
+
+final daoProvider = Provider<Dao>((ref) => Dao(ref.watch(databaseProvider)));
+
+final mkSessionProvider = Provider<MkSession>((ref) => MkSession());
+
+final serverUrlProvider =
+    StateProvider<String>((ref) => 'https://notes.example.com');
+
+final emailProvider = StateProvider<String?>((ref) => null);
+final accessTokenProvider = StateProvider<String?>((ref) => null);
+final lockedProvider = StateProvider<bool>((ref) => true);
+
+final orchestratorProvider = Provider<SyncOrchestrator>((ref) {
+  final o = SyncOrchestrator(
+    db: ref.watch(databaseProvider),
+    session: ref.watch(mkSessionProvider),
+    serverUrl: () async =>
+        await Dao(ref.read(databaseProvider)).metaGet('server_url'),
+    email: () async => await Dao(ref.read(databaseProvider)).metaGet('email'),
+    accessToken: () async => ref.read(accessTokenProvider),
+    onTokenExpired: () async => ref.read(lockedProvider.notifier).state = true,
+    // BLOCKER-1: boot/background path — rotate refresh when access is missing.
+    rotateToken: () async {
+      final url =
+          await Dao(ref.read(databaseProvider)).metaGet('server_url');
+      if (url == null) return null;
+      final t = await ref
+          .read(mkSessionProvider)
+          .ensureAccessToken(url, httpPostJson,
+              current: ref.read(accessTokenProvider));
+      if (t != null) ref.read(accessTokenProvider.notifier).state = t;
+      return t;
+    },
+  );
+  ref.onDispose(o.dispose);
+  return o;
+});
+
+final syncStatusProvider = StreamProvider<SyncStatus>((ref) {
+  final o = ref.watch(orchestratorProvider);
+  return o.statusStream;
+});
+
+// ---------- notes ----------
+
+class NotesState {
+  final List<NoteRow> notes; // non-trashed, filtered, sorted
+  final Map<String, String> snippets; // FTS snippet by id (search mode)
+  final bool loading;
+  const NotesState(
+      {this.notes = const [], this.snippets = const {}, this.loading = true});
+}
+
+enum SortMode { modifiedDesc, modifiedAsc, createdDesc, createdAsc, alphaAsc, alphaDesc }
+
+class NotesNotifier extends StateNotifier<NotesState> {
+  final Ref ref;
+  String query = '';
+  Set<String> tagFilter = {};
+  String? folderFilter; // null = all, '' = root
+  SortMode sort = SortMode.modifiedDesc;
+  bool showTrash = false;
+
+  NotesNotifier(this.ref) : super(const NotesState()) {
+    ref.listen<AsyncValue<SyncStatus>>(syncStatusProvider, (_, _) => refresh());
+  }
+
+  /// MINOR-4: id -> decrypted row keyed on envelope; hit means no unseal.
+  final Map<String, NoteRow> _decCache = {};
+
+  Future<void> refresh() async {
+    final db = ref.read(databaseProvider);
+    final dao = ref.read(daoProvider);
+    final mk = ref.read(mkSessionProvider).mk;
+    if (mk == null) {
+      state = const NotesState(loading: false);
+      return;
+    }
+    final url = await dao.metaGet('server_url') ?? '';
+    final email = await dao.metaGet('email') ?? '';
+    final c = core.SyncClient(url, email, transport: IoTransport(url));
+    c.setMk(mk);
+    for (final r in await db.select(db.items).get()) {
+      if (r.kind != 'note') continue;
+      c.items[r.id] = core.LocalItem(r.id, r.kind, r.bodyEnvelopeB64,
+          jsonDecode(r.openMeta) as Map, r.version, r.syncedVersion,
+          r.updatedAt, r.dirty);
+    }
+    var rows = <NoteRow>[];
+    for (final id in c.items.keys) {
+      final it = c.items[id]!;
+      // MINOR-4: decrypted-кэш — unseal only rows whose envelope changed.
+      final cached = _decCache[id];
+      if (cached != null && cached.envelopeB64 == it.body) {
+        rows.add(cached.copyWith(dirty: it.dirty, updatedAt: it.updatedAt,
+            syncedVersion: it.syncedVersion, version: it.version));
+        continue;
+      }
+      try {
+        final (text, meta) = c.getNote(id);
+        final row = NoteRow(
+          id: id,
+          kind: it.kind,
+          envelopeB64: it.body,
+          openMeta: it.openMeta,
+          version: it.version,
+          syncedVersion: it.syncedVersion,
+          updatedAt: it.updatedAt,
+          dirty: it.dirty,
+          title: (meta['title'] as String?) ?? '',
+          text: text,
+          meta: meta,
+        );
+        _decCache[id] = row;
+        rows.add(row);
+      } catch (_) {
+        // undecryptable rows are skipped in the list (ui shows 'untitled')
+        rows.add(NoteRow(
+          id: id,
+          kind: 'note',
+          envelopeB64: it.body,
+          openMeta: it.openMeta,
+          version: it.version,
+          syncedVersion: it.syncedVersion,
+          updatedAt: it.updatedAt,
+          dirty: it.dirty,
+          title: 'untitled',
+          text: '',
+          meta: const {},
+        ));
+      }
+    }
+    if (showTrash) {
+      rows = rows.where((n) => n.deleted).toList();
+    } else {
+      rows = rows.where((n) => !n.deleted).toList();
+    }
+    if (tagFilter.isNotEmpty) {
+      rows = rows.where((n) => n.tags.any(tagFilter.contains)).toList();
+    }
+    if (folderFilter != null) {
+      rows = folderFilter == ''
+          ? rows.where((n) => n.folderId == null).toList()
+          : rows.where((n) => n.folderId == folderFilter).toList();
+    }
+    Map<String, String> snippets = const {};
+    if (query.isNotEmpty) {
+      snippets = await dao.search(query);
+      rows = rows.where((n) => snippets.containsKey(n.id)).toList();
+    }
+    int cmp(NoteRow a, NoteRow b) {
+      switch (sort) {
+        case SortMode.modifiedDesc:
+          return b.updatedAt.compareTo(a.updatedAt);
+        case SortMode.modifiedAsc:
+          return a.updatedAt.compareTo(b.updatedAt);
+        case SortMode.createdDesc:
+        case SortMode.createdAsc:
+          // ULID prefix is the creation time
+          final r = a.id.compareTo(b.id);
+          return sort == SortMode.createdAsc ? r : -r;
+        case SortMode.alphaAsc:
+          return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+        case SortMode.alphaDesc:
+          return b.title.toLowerCase().compareTo(a.title.toLowerCase());
+      }
+    }
+
+    rows.sort(cmp);
+    final pinned = rows.where((n) => n.pinned).toList();
+    final rest = rows.where((n) => !n.pinned).toList();
+    state = NotesState(
+        notes: [...pinned, ...rest], snippets: snippets, loading: false);
+  }
+
+  void setQuery(String q) {
+    query = q;
+    refresh();
+  }
+
+  void setSort(SortMode m) {
+    sort = m;
+    refresh();
+  }
+
+  void setTagFilter(Set<String> t) {
+    tagFilter = t;
+    refresh();
+  }
+
+  void setFolderFilter(String? f) {
+    folderFilter = f;
+    refresh();
+  }
+
+  void setTrashMode(bool t) {
+    showTrash = t;
+    refresh();
+  }
+}
+
+final notesProvider =
+    StateNotifierProvider<NotesNotifier, NotesState>((ref) => NotesNotifier(ref));
+
+// ---------- tags / folders ----------
+
+class KindItemsNotifier extends StateNotifier<List<NoteRow>> {
+  final Ref ref;
+  final String kind;
+  KindItemsNotifier(this.ref, {required this.kind}) : super(const []) {
+    refresh();
+    ref.listen<AsyncValue<SyncStatus>>(syncStatusProvider, (_, _) => refresh());
+  }
+
+  Future<void> refresh() async {
+    final mk = ref.read(mkSessionProvider).mk;
+    if (mk == null) return;
+    final db = ref.read(databaseProvider);
+    final rows = await (ref
+            .read(databaseProvider)
+            .select(db.items)
+          ..where((t) => t.kind.equals(kind)))
+        .get();
+    final out = <NoteRow>[];
+    for (final r in rows) {
+      try {
+        final res = core.unsealNote(r.id, mk, r.bodyEnvelopeB64);
+        final body = core.unsealTagFolder(r.id, mk, r.bodyEnvelopeB64);
+        out.add(NoteRow(
+          id: r.id,
+          kind: kind,
+          envelopeB64: r.bodyEnvelopeB64,
+          openMeta: jsonDecode(r.openMeta) as Map,
+          version: r.version,
+          syncedVersion: r.syncedVersion,
+          updatedAt: r.updatedAt,
+          dirty: r.dirty,
+          title: body['name'] as String? ?? '',
+          text: '',
+          meta: {...res.meta, 'name': body['name'], 'index': body['index']},
+        ));
+      } catch (_) {}
+    }
+    out.sort((a, b) =>
+        ((a.meta['index'] as int?) ?? 0).compareTo((b.meta['index'] as int?) ?? 0));
+    state = out;
+  }
+
+  Future<void> create(String name) async {
+    final mk = ref.read(mkSessionProvider).mk;
+    if (mk == null) return;
+    final id = core.ulid();
+    final index = state.length;
+    final meta = {
+      'title': name,
+      'tags': <String>[],
+      'pinned': false,
+      'folderId': null,
+      'markdown': false,
+      'deleted': false,
+      'trashedAt': null,
+    };
+    final env = core.sealTagFolder(id, mk, {'name': name, 'index': index}, meta);
+    await ref.read(daoProvider).upsertDecrypted(
+        id: id,
+        kind: kind,
+        envelopeB64: env,
+        openMeta: {},
+        version: 1,
+        syncedVersion: 0,
+        updatedAt: core.nowIso(),
+        dirty: true,
+        text: '',
+        meta: {...meta, 'name': name, 'index': index});
+    ref.read(orchestratorProvider).scheduleSoon();
+    await refresh();
+  }
+
+  Future<void> rename(String id, String name) async {
+    final mk = ref.read(mkSessionProvider).mk;
+    if (mk == null) return;
+    final cur = state.firstWhere((t) => t.id == id);
+    final meta = Map.of(cur.meta)..remove('name')..remove('index');
+    meta['title'] = name;
+    final env = core.sealTagFolder(
+        id, mk, {'name': name, 'index': cur.meta['index']}, meta);
+    await ref.read(daoProvider).upsertDecrypted(
+        id: id,
+        kind: kind,
+        envelopeB64: env,
+        openMeta: cur.openMeta,
+        version: cur.version + 1,
+        syncedVersion: cur.syncedVersion,
+        updatedAt: core.nowIso(),
+        dirty: true,
+        text: '',
+        meta: {...meta, 'name': name, 'index': cur.meta['index']});
+    ref.read(orchestratorProvider).scheduleSoon();
+    await refresh();
+  }
+
+  Future<void> remove(String id) async {
+    await ref.read(daoProvider).deleteItem(id);
+    ref.read(orchestratorProvider).scheduleSoon();
+    await refresh();
+  }
+}
+
+class TagsNotifier extends KindItemsNotifier {
+  TagsNotifier(super.ref) : super(kind: 'tag');
+}
+
+class FoldersNotifier extends KindItemsNotifier {
+  FoldersNotifier(super.ref) : super(kind: 'folder');
+}
+
+final tagsProvider =
+    StateNotifierProvider<TagsNotifier, List<NoteRow>>(
+        (ref) => TagsNotifier(ref));
+final foldersProvider =
+    StateNotifierProvider<FoldersNotifier, List<NoteRow>>(
+        (ref) => FoldersNotifier(ref));
+
+// ---------- settings ----------
+
+class AppSettings {
+  final String theme; // light|dark|amoled
+  final double fontScale;
+  final int lineLength;
+  final int previewLines;
+  final String deviceName;
+  const AppSettings({
+    this.theme = 'system',
+    this.fontScale = 1.0,
+    this.lineLength = 80,
+    this.previewLines = 2,
+    this.deviceName = 'android',
+  });
+
+  AppSettings copyWith(
+          {String? theme,
+          double? fontScale,
+          int? lineLength,
+          int? previewLines,
+          String? deviceName}) =>
+      AppSettings(
+          theme: theme ?? this.theme,
+          fontScale: fontScale ?? this.fontScale,
+          lineLength: lineLength ?? this.lineLength,
+          previewLines: previewLines ?? this.previewLines,
+          deviceName: deviceName ?? this.deviceName);
+}
+
+class SettingsNotifier extends StateNotifier<AppSettings> {
+  SettingsNotifier() : super(const AppSettings()) {
+    load();
+  }
+
+  Future<void> load() async {
+    final sp = await SharedPreferences.getInstance();
+    state = AppSettings(
+      theme: sp.getString('theme') ?? 'system',
+      fontScale: sp.getDouble('fontScale') ?? 1.0,
+      lineLength: sp.getInt('lineLength') ?? 80,
+      previewLines: sp.getInt('previewLines') ?? 2,
+      deviceName: sp.getString('deviceName') ?? 'android',
+    );
+  }
+
+  Future<void> set(AppSettings s) async {
+    state = s;
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString('theme', s.theme);
+    await sp.setDouble('fontScale', s.fontScale);
+    await sp.setInt('lineLength', s.lineLength);
+    await sp.setInt('previewLines', s.previewLines);
+    await sp.setString('deviceName', s.deviceName);
+  }
+}
+
+final settingsProvider =
+    StateNotifierProvider<SettingsNotifier, AppSettings>(
+        (ref) => SettingsNotifier());

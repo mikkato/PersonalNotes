@@ -1,0 +1,101 @@
+{
+ "vectors": [
+  {
+   "id": "01JHNOTE00000000000000AA",
+   "email": "a@example.com",
+   "password": "pw-one",
+   "mkHex": "7940e99b3e01b91fe666d9d70f56a14ee6a93f1a8a0393ddee8f83408c95e19f",
+   "envelope": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAmdbYalWn5LfPTEpow/gTwWZ5P2ym1r8EBFZb35sOlolndh2pO/tJf3fe3QrL7saZD0bLms+Ehh5NrJIn+0S2o1BM9iNvvexeceqbxhWBJhfv6NcW+ow4bxD+t3LXsR4Rp34wcmyAcAJ0nnx5Lp+eEcKccgRE4cnr84JbDrzVlwS7L7QseJXm5qIdEdfzWciqwjU949/gsU4j0Z8MrZMM7geYveuAlP3NjftVRaRQFtockOvxPsA3dTFooHvKWIRMyyLqTsEsuGb1CVkfA55JFH54o/J/PX+Bcm2b1CaHnInjspe0r+NqeqdZ7T2bf1x0srlaW7E54r4SjUSwPheKjawV4ZnHJiikI2IpE94/pSAz7Z+oDVLbV5duRCu93U99",
+   "text": "hello world",
+   "meta": {
+    "title": "hello world",
+    "tags": [],
+    "pinned": false,
+    "folderId": null,
+    "markdown": true,
+    "deleted": false,
+    "trashedAt": null
+   }
+  },
+  {
+   "id": "01JHNOTE00000000000000BB",
+   "email": "b@example.com",
+   "password": "пароль♥",
+   "mkHex": "0a642afbfd28187e4a1f5d687e36a0c5bbc0e61e7821dda889c6a8c0fff0a042",
+   "envelope": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA1a+eP3fm9epUADEGZPRuRGzYJCQNYV20ozKnGY/I2MIPfScD+KExc8yRqs0eIkIrm8Wj3wwk1kNva8MZCh0bbX22frouBGVIa62dsE7QXPLSlFcfhiScUDxUpXuQV9HIYew1fdirrqZTjP0YTPaPfEUATW5oxAMr7KQ/9gCywWCRSK5y8eyqnFgXtPSPPxvJC3ai8A3452t0NHjxyA1hgYNc2YoR6atPGfo7QuZdBcF1e0zBuPazxGBx+hC+xUYmcOmdJFqix8Khb2mXhmkBlthEkSUwoZz4GYadpGRCPU2YUm5Ue4IRBENOg/tIko4f02EIWFm66IHi/yOKhYXm+LJ6dR7mbYQf1i6tkzticOU8AISCAhJbx6MTmeEYrFbwEEmdFLQkH2VXu87EVroZqt5DDDw057je0bj+5fgUzTun+wT1kjqHY5Scf+XbWqFMO/c2t6qw2259ketq0Jm8BzloCx30EF8LodjiMmqRAOvJMOmQcw+hBt7fQpo9NjU8rvYRRQ==",
+   "text": "привет 🦊 мир\nвторая строка",
+   "meta": {
+    "title": "привет 🦊 мир",
+    "tags": [
+     "работа",
+     "важно"
+    ],
+    "pinned": true,
+    "folderId": "01JHFOLDER000000000000X",
+    "markdown": true,
+    "deleted": false,
+    "trashedAt": null
+   }
+  },
+  {
+   "id": "01JHNOTE00000000000000CC",
+   "email": "c@example.com",
+   "password": "",
+   "mkHex": "a356a579c14dfbc00515e60ad4c351a2771167ebd153e48fdb255282c8b03008",
+   "envelope": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApNqZY5gmcdlVIJ5+g2URGUcsEGlW4YfS3GASJsnIrF4sJalVOeJtsV+BMOr0YGhrWesTF7SpcXgfxVDzv5U7Wo5FsH74YOZesUrhcJqkZZynFtsh6vNyFpFzbIPS5zs8LHm1tfFhEu08R+5Lkmo0DtPPGHI6LBQLRsRfWneRdU8e7zY6ZT0zFMjrHrST9yEI6RqZDTig36YrrQ4Y3KpHec//eSmWA1aLPnjlhmTLkH6Z+to1lTmcOJ0WxF+bVsi9C0jnv9dLxSNpE1H/PkkRt35L3kEqYvrG2HTwN5CT956fULcetyX7A6E1OOY3LWqj0BpBh4k04OlZeTKxfzrH5R0HOLMnflINb7JwaVxsHMLlkkZMvgjFawCdtUyVhQwe",
+   "text": "",
+   "meta": {
+    "title": "",
+    "tags": [],
+    "pinned": false,
+    "folderId": null,
+    "markdown": false,
+    "deleted": true,
+    "trashedAt": "2026-02-03T04:05:06.007Z"
+   }
+  },
+  {
+   "id": "01JHNOTE00000000000000DD",
+   "email": "d@example.com",
+   "password": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "mkHex": "a8412ffdeeb629929bd7c6954db428f84245658a2fae122cde5a32048fab4901",
+   "envelope": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlo7b/ZuIkawsiqXYJvVt7yeJ9+RSiZu3cv8ZZNvZwgpl/h6W4ashwWZMQL0sVFqgzp+KFD3yus/FDrXelJ+mmuzIBn4uiwx/Pwc4V75uHe8L1l8rMbZYz8vT0XLGf2I6vfE5VOL+67KuxPL//3st6g95/KpwZQOtHHnNkuYvbRusn0IW+y9aV81k3nyOpz5JyYttQ2fvsyRtotKKo+CcxEFtFuzefvSonP+hl4X2bVe0cE1I1lGc/sK6sqby40tQD9FO+q3VkJsVQO0gq9U/eUzUcboV/x9HwXoLu5kOubPv3OIaLwyG+9Mo2JUhKoBtZS7v16o1j8Cn+3sVs707IkwIhetfhwYVkpO9U5kZPS5rnAcoN8DinjHHXg8hQaW6AW/nhy0GE/6Cj96ed1eH",
+   "text": "quote\"back\\slash\u0001tab\t",
+   "meta": {
+    "title": "quote",
+    "tags": [
+     "t"
+    ],
+    "pinned": false,
+    "folderId": null,
+    "markdown": true,
+    "deleted": false,
+    "trashedAt": null
+   }
+  }
+ ],
+ "tagfolders": [
+  {
+   "id": "01JHTAG0000000000000000EE",
+   "email": "e@example.com",
+   "password": "pw-tag",
+   "mkHex": "08b836593cca488d2e6e1dc2221b7300d939163f0c21ab158e5d38c8bf49f7f4",
+   "envelope": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAnk7Oe7fgwATNogCoeba5zWxsn/k5aHxgbSP41o6sx6+7EbXTFG8Ao/E6GcKVmFsNWInWwsySCIOAKNL1+Z+7Oyqlpzkk9P15aA31nqe5g7etOkl5twPgjARFgreaSZ7xhirHIFRsi7dQbXboo/lr+TosHH+S1hK/LcJUOhHQNt3fRFxkkFMc5kIqSuGsymjm3z4tFbSvGDEWGUzfH+fybZv1GjAwTxpJE3NNZSvShmh92EsHnYz9R3+dA7BfF9UYPsBNHK2D93DVDwOPPnYoOCdrjmfHz1AxXnVqa/YAmxcx5c++TxVHFS9P2lA5yNMPFCdWXepIckhAGFiU10efaNq2HZM5wXqKmVVmsJwstDP5RX1QkeT+sQpE2QseSeX1Dt8lOETnEYnbhLK5F9iwdDOoDw==",
+   "body": {
+    "name": "важно 🦊",
+    "index": 3
+   }
+  },
+  {
+   "id": "01JHFOLD00000000000000FF",
+   "email": "f@example.com",
+   "password": "pw-fold",
+   "mkHex": "47e826999b733878f3168c724d148e7ee0548ea81ece9bfeb522d364a7667f55",
+   "envelope": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAk/2HfSazfGBOfqTPy1qibvQKLlOHnOfQtnc9OesjN2guGgQYihnXbFukPC6nSufrGNooUCnFlqEx384hBfzW6GVW95CoI/cGKFrIFw+ScKbu9xY6pDYbPDHVvS8jWuWDZ9vCc7QyzLIuIDXHGYaBhRNLWawcoCRPH+LzxM4swtKUz4dnuhmfDIDMtMO6xxDjH6lQvbo8FUEHGfLWp4lod+aGWVBBaRTH3DbNsZYHErQV1wwEiNDhhJ2mifqn+54anTgsyDPnmbTVD0ljeB5hx9Gp4tcT9ne0ieb0yRcQ5NOMYHZdBP0Z0muI32KmUpYE+2fsULOZWMOwLvC9j4QtAmAd1QpeoSxjGLpgDpK5fVEJ8SUJhNX3YTWDyRQd",
+   "body": {
+    "name": "work",
+    "index": 0
+   }
+  }
+ ]
+}

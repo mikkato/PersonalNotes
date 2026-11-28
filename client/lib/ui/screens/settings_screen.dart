@@ -1,0 +1,117 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../state/providers.dart';
+import '../../sync/orchestrator.dart';
+
+/// Settings (design §6): theme light/dark/AMOLED, font size, line length,
+/// preview lines, device name, sync status/cursor, logout.
+class SettingsScreen extends ConsumerWidget {
+  const SettingsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final s = ref.watch(settingsProvider);
+    final notifier = ref.read(settingsProvider.notifier);
+    final sync = ref.watch(syncStatusProvider).valueOrNull ??
+        const SyncStatus();
+    return Scaffold(
+      appBar: AppBar(title: const Text('Настройки')),
+      body: ListView(
+        key: const Key('settings-list'),
+        children: [
+          const Padding(
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
+              child: Text('Тема', style: TextStyle(fontWeight: FontWeight.bold))),
+          SegmentedButton<String>(
+            key: const Key('theme-selector'),
+            segments: const [
+              ButtonSegment(value: 'system', label: Text('Системная')),
+              ButtonSegment(value: 'light', label: Text('Светлая')),
+              ButtonSegment(value: 'dark', label: Text('Тёмная')),
+              ButtonSegment(value: 'amoled', label: Text('AMOLED')),
+            ],
+            selected: {s.theme},
+            onSelectionChanged: (sel) =>
+                notifier.set(s.copyWith(theme: sel.first)),
+          ),
+          SwitchListTile(
+              title: const Text('Размер шрифта'),
+              subtitle: Text('${(s.fontScale * 100).round()}%'),
+              value: s.fontScale > 1.0,
+              onChanged: (v) =>
+                  notifier.set(s.copyWith(fontScale: v ? 1.2 : 1.0))),
+          ListTile(
+            title: const Text('Длина строки'),
+            subtitle: Slider(
+                min: 40,
+                max: 160,
+                value: s.lineLength.toDouble().clamp(40, 160),
+                onChanged: (v) =>
+                    notifier.set(s.copyWith(lineLength: v.round()))),
+          ),
+          ListTile(
+              title: const Text('Строк превью в списке'),
+              trailing: DropdownButton<int>(
+                value: s.previewLines,
+                items: const [
+                  DropdownMenuItem(value: 1, child: Text('1')),
+                  DropdownMenuItem(value: 2, child: Text('2')),
+                  DropdownMenuItem(value: 3, child: Text('3')),
+                ],
+                onChanged: (v) => v != null
+                    ? notifier.set(s.copyWith(previewLines: v))
+                    : null,
+              )),
+          ListTile(
+            title: const Text('Имя устройства'),
+            subtitle: Text(s.deviceName),
+            trailing: const Icon(Icons.edit_outlined),
+            onTap: () async {
+              final ctl = TextEditingController(text: s.deviceName);
+              final name = await showDialog<String>(
+                context: context,
+                builder: (c) => AlertDialog(
+                  content: TextField(controller: ctl, autofocus: true),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(c),
+                        child: const Text('Отмена')),
+                    FilledButton(
+                        onPressed: () => Navigator.pop(c, ctl.text),
+                        child: const Text('ОК')),
+                  ],
+                ),
+              );
+              if (name != null && name.trim().isNotEmpty) {
+                await notifier.set(s.copyWith(deviceName: name.trim()));
+                final dao = ref.read(daoProvider);
+                await dao.metaSet('device_name', name.trim());
+              }
+            },
+          ),
+          const Divider(),
+          ListTile(
+            title: const Text('Синхронизация'),
+            subtitle: Text('фаза: ${sync.phase}, курсор: ${sync.cursor}, '
+                'dirty: ${sync.dirtyCount}'
+                '${sync.error != null ? ', ошибка: ${sync.error}' : ''}'),
+            trailing: TextButton(
+                onPressed: () => ref.read(orchestratorProvider).syncNow(),
+                child: const Text('Синхр.')),
+          ),
+          const Divider(),
+          ListTile(
+            key: const Key('logout'),
+            title: const Text('Выход'),
+            textColor: Theme.of(context).colorScheme.error,
+            onTap: () async {
+              await ref.read(mkSessionProvider).clear();
+              ref.read(lockedProvider.notifier).state = true;
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
