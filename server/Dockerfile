@@ -1,5 +1,6 @@
 FROM python:3.13-slim AS base
-ENV PYTHONUNBUFFERED=1 PN_DEBUG=0
+ENV PYTHONUNBUFFERED=1 PN_DEBUG=0 \
+    UV_LINK_MODE=copy
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends libargon2-1 libsqlite3-0 \
@@ -15,8 +16,9 @@ COPY docker-entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
 RUN PN_SECRET_KEY=*** uv run python manage.py collectstatic --noinput && \
-    adduser --disabled-password --no-create-home pnuser && mkdir -p /data && chown pnuser /data
+    adduser --disabled-password --no-create-home pnuser && mkdir -p /data /tmp/uv-cache && chown pnuser /data && chown -R pnuser /app/.venv /tmp/uv-cache
 USER pnuser
+ENV UV_CACHE_DIR=/tmp/uv-cache
 VOLUME /data
 EXPOSE 8000
 ENTRYPOINT ["/entrypoint.sh"]
