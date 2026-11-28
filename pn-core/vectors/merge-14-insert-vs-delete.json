@@ -1,0 +1,58 @@
+{
+ "name": "insert-vs-delete",
+ "base": {
+  "text": "remove this word please",
+  "meta": {
+   "title": "",
+   "tags": [],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "deleted": false,
+   "trashedAt": null
+  },
+  "updatedAt": "2026-01-01T00:00:00.000Z"
+ },
+ "local": {
+  "text": "remove this INSERTED word please",
+  "meta": {
+   "title": "",
+   "tags": [],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "deleted": false,
+   "trashedAt": null
+  },
+  "updatedAt": "2026-01-02T00:00:00.000Z"
+ },
+ "remote": {
+  "text": "remove please",
+  "meta": {
+   "title": "",
+   "tags": [],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "deleted": false,
+   "trashedAt": null
+  },
+  "updatedAt": "2026-01-03T00:00:00.000Z"
+ },
+ "expected": {
+  "text": "remove \n<<<<<<< PersonalNotes local\nINSERTED \n=======\n\n>>>>>>> PersonalNotes remote\nplease",
+  "meta": {
+   "title": "remove ",
+   "tags": [],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "trashedAt": null,
+   "deleted": false
+  },
+  "updatedAt": "2026-01-03T00:00:00.000Z",
+  "flags": {
+   "textConflict": true
+  }
+ }
+}

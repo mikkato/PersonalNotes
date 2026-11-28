@@ -1,0 +1,56 @@
+{
+ "name": "unicode-ru-emoji",
+ "base": {
+  "text": "Привет мир 🌍 как дела",
+  "meta": {
+   "title": "",
+   "tags": [],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "deleted": false,
+   "trashedAt": null
+  },
+  "updatedAt": "2026-01-01T00:00:00.000Z"
+ },
+ "local": {
+  "text": "Привет, мир 🌍 как дела?",
+  "meta": {
+   "title": "",
+   "tags": [],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "deleted": false,
+   "trashedAt": null
+  },
+  "updatedAt": "2026-01-02T00:00:00.000Z"
+ },
+ "remote": {
+  "text": "Привет мир 🌍🚀 как дела",
+  "meta": {
+   "title": "",
+   "tags": [],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "deleted": false,
+   "trashedAt": null
+  },
+  "updatedAt": "2026-01-03T00:00:00.000Z"
+ },
+ "expected": {
+  "text": "Привет, мир 🌍🚀 как дела?",
+  "meta": {
+   "title": "Привет, мир 🌍🚀 как дела?",
+   "tags": [],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "trashedAt": null,
+   "deleted": false
+  },
+  "updatedAt": "2026-01-03T00:00:00.000Z",
+  "flags": {}
+ }
+}

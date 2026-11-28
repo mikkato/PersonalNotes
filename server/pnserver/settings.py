@@ -5,7 +5,7 @@ from datetime import timedelta
 BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = os.environ.get("PN_SECRET_KEY", "dev-insecure-change-me-0123456789abcdef")
 DEBUG = os.environ.get("PN_DEBUG", "1") == "1"
-ALLOWED = os.environ.get("PN_ALLOWED_HOSTS", "localhost,jin.mytolm.ru")
+ALLOWED = os.environ.get("PN_ALLOWED_HOSTS", "localhost,127.0.0.1,jin.mytolm.ru")
 ALLOWED_HOSTS = [h for h in ALLOWED.split(",") if h]
 
 INSTALLED_APPS = [

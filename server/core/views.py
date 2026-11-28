@@ -1,4 +1,4 @@
-import asyncio, json
+import asyncio, base64, json
 from datetime import timedelta
 from django.conf import settings
 from django.db import transaction
@@ -6,14 +6,47 @@ from django.http import JsonResponse, HttpResponse, StreamingHttpResponse
 from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes, authentication_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
-from .models import User, Invite, DeviceSession, Item, Change, write_change
-from .serializers import RegisterIn, LoginIn, RefreshIn, ItemIn
+from .models import (User, Invite, DeviceSession, Item, ItemRevision,
+                     PublishedPage, Change, write_change)
+from .serializers import (RegisterIn, LoginIn, RefreshIn, ItemIn,
+                     PublishIn, RevertIn)
 from .auth import make_access, make_refresh, JWTAuthentication
 from .ulid import ulid, valid_ulid
 from . import bus
 
 def _err(msg, status=400, **extra):
     return JsonResponse({"error": msg, **extra}, status=status)
+
+from rest_framework.exceptions import APIException
+
+def _validate(ser):
+    """Validate; return None or a 400 JsonResponse shaped {"error":..., "fields":...}."""
+    try:
+        ser.is_valid(raise_exception=True)
+    except APIException as e:
+        detail = e.detail
+        if isinstance(detail, dict):
+            flat = {k: [str(x) for x in (v if isinstance(v, list) else [v])]
+                    for k, v in detail.items()}
+            msg = "; ".join(f"{k}: {v[0]}" for k, v in flat.items()) or "invalid input"
+            return JsonResponse({"error": msg, "fields": flat}, status=400)
+        msgs = detail if isinstance(detail, list) else [detail]
+        return JsonResponse({"error": "; ".join(str(m) for m in msgs)}, status=400)
+    return None
+
+RETENTION_ALL_MAX = 100  # PROTOCOL §4: keep every revision <=100
+
+def _store_revision(it: Item):
+    """Save the FINAL state of the item's current version as a revision, then apply
+    the lazy retention cap: all versions <=100; older — only multiples of 10 + latest."""
+    ItemRevision.objects.get_or_create(
+        item=it, version=it.version,
+        defaults={"body": bytes(it.cipher_body), "open_meta": it.open_meta})
+    drop = [v for v in ItemRevision.objects.filter(item=it, version__gt=RETENTION_ALL_MAX)
+            .exclude(version=it.version).values_list("version", flat=True)
+            if v % 10 != 0]
+    if drop:
+        ItemRevision.objects.filter(item=it, version__in=drop).delete()
 
 def _issue_session(user, device_name, platform):
     token = make_refresh()
@@ -28,7 +61,9 @@ def _issue_session(user, device_name, platform):
 @permission_classes([AllowAny])
 def register(request):
     ser = RegisterIn(data=request.data)
-    ser.is_valid(raise_exception=True)
+    bad = _validate(ser)
+    if bad is not None:
+        return bad
     d = ser.validated_data
     try:
         inv = Invite.objects.get(code=d["invite_code"])
@@ -53,7 +88,9 @@ def register(request):
 @permission_classes([AllowAny])
 def login(request):
     ser = LoginIn(data=request.data)
-    ser.is_valid(raise_exception=True)
+    bad = _validate(ser)
+    if bad is not None:
+        return bad
     d = ser.validated_data
     user = auth = None
     from django.contrib.auth import authenticate
@@ -69,7 +106,9 @@ def login(request):
 @permission_classes([AllowAny])
 def refresh(request):
     ser = RefreshIn(data=request.data)
-    ser.is_valid(raise_exception=True)
+    bad = _validate(ser)
+    if bad is not None:
+        return bad
     token = ser.validated_data["refresh"]
     h = DeviceSession.h(token)
     sess = DeviceSession.objects.filter(current_hash=h).first()
@@ -108,9 +147,9 @@ def logout(request):
 # ---------- sync ----------
 
 def _item_payload(it: Item):
-    body = bytes(it.cipher_body)
+    body_b64 = base64.b64encode(bytes(it.cipher_body)).decode("ascii")
     return {"id": it.id, "kind": it.kind, "openMeta": it.open_meta,
-            "body": body.decode("utf-8", "replace"),
+            "body": body_b64,
             "version": it.version, "seq": it.changes.order_by("-seq").values_list("seq", flat=True).first(),
             "deleted": it.deleted,
             "createdAt": it.created_at.isoformat(), "updatedAt": it.updated_at.isoformat()}
@@ -121,7 +160,9 @@ def items_collection(request):
         qs = request.user.items.select_related().prefetch_related("changes").order_by("id")
         return JsonResponse({"items": [_item_payload(i) for i in qs]})
     ser = ItemIn(data=request.data)
-    ser.is_valid(raise_exception=True)
+    bad = _validate(ser)
+    if bad is not None:
+        return bad
     d = ser.validated_data
     item_id = d.get("id") or ulid()
     if not valid_ulid(item_id):
@@ -131,8 +172,9 @@ def items_collection(request):
     with transaction.atomic():
         it = Item.objects.create(id=item_id, user=request.user, kind=d["kind"],
                                  open_meta=d.get("open_meta") or {},
-                                 cipher_body=d["body"].encode())
+                                 cipher_body=base64.b64decode(d["body"]))
         write_change(it)
+        _store_revision(it)
     bus.publish(request.user.id, it.user.changes.order_by("-seq").values_list("seq", flat=True).first())
     return JsonResponse(_item_payload(it), status=201)
 
@@ -142,7 +184,9 @@ def item_detail(request, item_id):
     if it is None:
         return _err("not found", 404)
     ser = ItemIn(data=request.data)
-    ser.is_valid(raise_exception=True)
+    bad = _validate(ser)
+    if bad is not None:
+        return bad
     d = ser.validated_data
     if_match = request.headers.get("If-Match")
     if if_match is not None:
@@ -158,13 +202,125 @@ def item_detail(request, item_id):
             return _err("conflict", 409, server=_item_payload(it))
         if "open_meta" in d and d["open_meta"] is not None:
             it.open_meta = d["open_meta"]
-        it.cipher_body = d["body"].encode()
+        it.cipher_body = base64.b64decode(d["body"])
         it.deleted = bool((d.get("open_meta") or {}).get("deleted", it.deleted))
         it.version += 1
         it.save()
         write_change(it)
+        _store_revision(it)
     bus.publish(request.user.id, it.changes.order_by("-seq").values_list("seq", flat=True).first())
     return JsonResponse(_item_payload(it))
+
+@api_view(["GET"])
+def revisions_list(request, item_id):
+    it = request.user.items.filter(id=item_id).first()
+    if it is None:
+        return _err("not found", 404)
+    try:
+        limit = min(int(request.query_params.get("limit", "50")), 200)
+        offset = max(int(request.query_params.get("offset", "0")), 0)
+    except ValueError:
+        return _err("limit/offset must be ints")
+    qs = it.revisions.order_by("-version")[offset:offset + limit]
+    return JsonResponse({"revisions": [
+        {"version": r.version, "createdAt": r.created_at.isoformat(),
+         "bytes": len(bytes(r.body))} for r in qs]})
+
+@api_view(["GET"])
+def revision_detail(request, item_id, version):
+    it = request.user.items.filter(id=item_id).first()
+    if it is None:
+        return _err("not found", 404)
+    r = it.revisions.filter(version=version).first()
+    if r is None:
+        return _err("revision not found", 404)
+    return JsonResponse({"version": r.version, "createdAt": r.created_at.isoformat(),
+                         "body": base64.b64encode(bytes(r.body)).decode("ascii")})
+
+@api_view(["POST"])
+def item_revert(request, item_id):
+    it = request.user.items.filter(id=item_id).first()
+    if it is None:
+        return _err("not found", 404)
+    ser = RevertIn(data=request.data)
+    bad = _validate(ser)
+    if bad is not None:
+        return bad
+    to_version = ser.validated_data["to_version"]
+    rev = it.revisions.filter(version=to_version).first()
+    if rev is None:
+        return _err("revision not found", 404)
+    if_match = request.headers.get("If-Match")
+    if if_match is not None:
+        try:
+            base = int(if_match)
+        except ValueError:
+            return _err("If-Match must be an int")
+        if base != it.version:
+            return _err("conflict", 409, server=_item_payload(it))
+    with transaction.atomic():
+        it.refresh_from_db()
+        if if_match is not None and int(if_match) != it.version:
+            return _err("conflict", 409, server=_item_payload(it))
+        it.cipher_body = bytes(rev.body)
+        it.open_meta = rev.open_meta or {}
+        it.deleted = bool(it.open_meta.get("deleted", it.deleted))
+        it.version += 1
+        it.save()
+        write_change(it)
+        _store_revision(it)
+    bus.publish(request.user.id, it.changes.order_by("-seq").values_list("seq", flat=True).first())
+    return JsonResponse(_item_payload(it))
+
+@api_view(["POST", "DELETE"])
+def item_publish(request, item_id):
+    it = request.user.items.filter(id=item_id).first()
+    if it is None:
+        return _err("not found", 404)
+    if request.method == "DELETE":
+        PublishedPage.objects.filter(item=it).delete()
+        meta = dict(it.open_meta or {})
+        meta["published"] = False
+        with transaction.atomic():
+            it.open_meta = meta
+            it.version += 1
+            it.save(update_fields=["open_meta", "version", "updated_at"])
+            write_change(it)
+            _store_revision(it)
+        bus.publish(request.user.id, it.changes.order_by("-seq").values_list("seq", flat=True).first())
+        return JsonResponse({"ok": True})
+    ser = PublishIn(data=request.data)
+    bad = _validate(ser)
+    if bad is not None:
+        return bad
+    d = ser.validated_data
+    slug = d["slug"]
+    # slug must be globally unique: belongs to this item or free
+    clash = PublishedPage.objects.filter(slug=slug).exclude(item=it).first()
+    if clash is not None:
+        return _err("slug taken", 409)
+    with transaction.atomic():
+        PublishedPage.objects.update_or_create(
+            slug=slug, defaults={"item": it, "html": d["snapshot_html"]})
+        PublishedPage.objects.filter(item=it).exclude(slug=slug).delete()
+        meta = dict(it.open_meta or {})
+        meta["published"] = True
+        it.open_meta = meta
+        it.version += 1
+        it.save(update_fields=["open_meta", "version", "updated_at"])
+        write_change(it)
+        _store_revision(it)
+    bus.publish(request.user.id, it.changes.order_by("-seq").values_list("seq", flat=True).first())
+    return JsonResponse({"url": f"/p/{slug}/"})
+
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def public_page(request, slug):
+    pp = PublishedPage.objects.filter(slug=slug).select_related("item").first()
+    if pp is None or pp.item.deleted:
+        return _err("not found", 404)
+    return HttpResponse(pp.html, content_type="text/html; charset=utf-8")
 
 @api_view(["GET"])
 def changes(request):
@@ -181,6 +337,7 @@ def changes(request):
 
 @api_view(["GET"])
 @authentication_classes([])
+@permission_classes([AllowAny])
 def events(request):
     """SSE ping stream: 'change' events carry the user's latest seq.
     Token via ?access= query (EventSource can't send headers)."""
@@ -197,9 +354,12 @@ def events(request):
         return _err("unauthorized", 401)
 
     async def gen():
+        from asgiref.sync import sync_to_async
         q = bus.subscribe(uid)
         try:
-            last = Change.objects.filter(user_id=uid).order_by("-seq").values_list("seq", flat=True).first() or 0
+            last = await sync_to_async(
+                lambda: Change.objects.filter(user_id=uid).order_by("-seq")
+                .values_list("seq", flat=True).first() or 0)()
             yield f"event: hello\ndata: {last}\n\n"
             while True:
                 try:

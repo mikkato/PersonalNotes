@@ -1,6 +1,6 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
-from .models import User, Invite, DeviceSession, Item, Change
+from .models import User, Invite, DeviceSession, Item, ItemRevision, PublishedPage, Change
 
 @admin.register(User)
 class UserAdmin(BaseUserAdmin):
@@ -38,6 +38,33 @@ class ItemAdmin(admin.ModelAdmin):
     list_display = ["id", "user", "kind", "version", "deleted", "updated_at"]
     list_filter = ["kind", "deleted"]
     search_fields = ["id", "user__email"]
+    inlines = []
+    def get_inlines(self, request, obj):
+        class ItemRevisionInline(admin.TabularInline):
+            model = ItemRevision
+            fields = ["version", "created_at", "open_meta"]
+            readonly_fields = ["version", "created_at", "open_meta"]
+            extra = 0
+            can_delete = False
+            show_change_list_row_actions = False
+            def has_add_permission(self, request, obj=None): return False
+            def has_change_permission(self, request, obj=None): return False
+        self.inlines = [ItemRevisionInline] if obj else []
+        return self.inlines
     def has_add_permission(self, request): return False
+
+@admin.register(ItemRevision)
+class ItemRevisionAdmin(admin.ModelAdmin):
+    list_display = ["item", "version", "created_at"]
+    search_fields = ["item_id"]
+    def has_add_permission(self, request): return False
+    def has_change_permission(self, request, obj=None): return False
+    def has_delete_permission(self, request, obj=None): return False
+    def has_view_permission(self, request, obj=None): return True
+
+@admin.register(PublishedPage)
+class PublishedPageAdmin(admin.ModelAdmin):
+    list_display = ["slug", "item", "updated_at"]
+    search_fields = ["slug", "item_id"]
 
 admin.site.register(Change)
