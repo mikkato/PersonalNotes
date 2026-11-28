@@ -1,0 +1,66 @@
+/* Design tokens — copied EXACTLY from docs/UI_BEST_PRACTICES.md
+   «Design tokens — стартовый CSS-набор». Two layers: primitive tokens on
+   :root, semantic per theme via html[data-theme] + prefers-color-scheme.
+   Auto theme resolution (set by src/lib/theme.ts): html[data-theme-pref="auto"]
+   applies the dark semantic block when the OS prefers dark. */
+
+:root {
+  /* spacing: 4px base */
+  --sp-1: 4px;  --sp-2: 8px;  --sp-3: 12px; --sp-4: 16px;
+  --sp-6: 24px; --sp-8: 32px; --sp-12: 48px; --sp-16: 64px;
+  /* layout */
+  --w-nav: 240px; --w-list: 320px; --w-editor-measure: 72ch;
+  --row-h: 68px; --row-h-compact: 36px; --tree-row-h: 32px; --chip-h: 24px;
+  /* type scale (rem, 14px UI base) */
+  --font-ui: "Inter", system-ui, sans-serif;
+  --font-editor: "Lora", Georgia, serif;      /* + mono-opt: "JetBrains Mono" */
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --fs-xs: 0.75rem; --fs-sm: 0.8125rem; --fs-base: 0.875rem;
+  --fs-md: 1rem; --fs-lg: 1.125rem; --fs-xl: 1.25rem; --fs-2xl: 1.5rem;
+  --lh-ui: 1.4; --lh-editor: 1.55;            /* Bear-style breathing */
+  /* radii */
+  --r-sm: 5px; --r-md: 8px; --r-lg: 12px; --r-pill: 999px;
+  /* shadow — только overlay/FAB, никогда между панелями */
+  --shadow-1: 0 1px 3px rgb(0 0 0 / .12);
+  --shadow-2: 0 4px 16px rgb(0 0 0 / .18);
+  /* motion */
+  --dur-fast: 120ms; --dur-base: 200ms; --ease: cubic-bezier(.2,0,0,1);
+  @media (prefers-reduced-motion: reduce) { --dur-fast: 0ms; --dur-base: 0ms; }
+}
+
+/* semantic — light */
+:root, [data-theme="light"] { color-scheme: light;
+  --canvas:#f7f7f5; --surface:#ffffff; --surface-raised:#ffffff;
+  --surface-sunken:#efefec; --selection:#d7e5fb;
+  --text-primary:#1c1c1e; --text-secondary:#5c5c63; --text-muted:#8e8e93;
+  --border:#e2e2df; --border-strong:#c9c9c5;
+  --accent:#2f6fed; --on-accent:#ffffff; --danger:#d64545; --warn:#b7791f; --ok:#2e7d4f;
+}
+/* dark */
+[data-theme="dark"] { color-scheme: dark;
+  --canvas:#17171a; --surface:#1e1e22; --surface-raised:#26262b;
+  --surface-sunken:#121215; --selection:#2b4a7a;
+  --text-primary:#e6e6e9; --text-secondary:#a3a3ab; --text-muted:#71717a;
+  --border:#2e2e34; --border-strong:#3d3d44;
+  --accent:#5b8def; --on-accent:#0d0d0f; --danger:#e06c6c; --warn:#d0a24f; --ok:#5cb87f;
+}
+/* AMOLED: dark + pure-black canvas; elevation = светлее, а не тень */
+[data-theme="amoled"] { color-scheme: dark;
+  --canvas:#000000; --surface:#0c0c0e; --surface-raised:#161619;
+  --surface-sunken:#000000; --selection:#24406b;
+  --text-primary:#dedee2; --text-secondary:#9d9da5; --text-muted:#6b6b73;
+  --border:#212126; --border-strong:#303036;
+  --accent:#5b8def; --on-accent:#000000; --danger:#e06c6c; --warn:#d0a24f; --ok:#5cb87f;
+}
+/* accent-override: 8 готовых значений в одну переменную */
+
+/* Auto theme: before JS applies data-theme, and while pref=auto, follow OS. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) { color-scheme: dark;
+    --canvas:#17171a; --surface:#1e1e22; --surface-raised:#26262b;
+    --surface-sunken:#121215; --selection:#2b4a7a;
+    --text-primary:#e6e6e9; --text-secondary:#a3a3ab; --text-muted:#71717a;
+    --border:#2e2e34; --border-strong:#3d3d44;
+    --accent:#5b8def; --on-accent:#0d0d0f; --danger:#e06c6c; --warn:#d0a24f; --ok:#5cb87f;
+  }
+}
