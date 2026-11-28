@@ -1,0 +1,87 @@
+import secrets, hashlib, uuid
+from datetime import timedelta
+from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
+from django.db import models
+from django.utils import timezone
+
+class UserManager(BaseUserManager):
+    def create_user(self, email, password=None, **kw):
+        u = self.model(email=self.normalize_email(email), **kw)
+        u.set_password(password)
+        u.save()
+        return u
+    def create_superuser(self, email, password=None, **kw):
+        kw.setdefault("role", "owner"); kw.setdefault("is_staff", True)
+        return self.create_user(email, password, **kw)
+
+def _invite_code():
+    return secrets.token_urlsafe(16)
+
+class User(AbstractBaseUser, PermissionsMixin):
+    ROLE_CHOICES = [("owner", "owner"), ("member", "member")]
+    email = models.EmailField(unique=True)
+    role = models.CharField(max_length=10, choices=ROLE_CHOICES, default="member")
+    is_staff = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True)
+    date_joined = models.DateTimeField(auto_now_add=True)
+    # E2EE opaque fields (server never interprets):
+    kdf_params = models.JSONField(null=True, blank=True)
+    verifier = models.BinaryField(null=True, blank=True)
+    USERNAME_FIELD = "email"
+    objects = UserManager()
+    def __str__(self): return self.email
+
+class Invite(models.Model):
+    code = models.CharField(max_length=64, unique=True, default=_invite_code)
+    created_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name="invites")
+    note = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    used_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="used_invite")
+    @property
+    def valid(self):
+        return self.used_by is None and self.expires_at > timezone.now()
+    @property
+    def is_expired(self):
+        return self.expires_at <= timezone.now()
+
+class DeviceSession(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="devices")
+    name = models.CharField(max_length=100, default="device")
+    platform = models.CharField(max_length=20, blank=True)
+    family_id = models.UUIDField(default=uuid.uuid4)
+    current_hash = models.CharField(max_length=64, unique=True)
+    previous_hash = models.CharField(max_length=64, null=True, blank=True)
+    previous_valid_until = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_used_at = models.DateTimeField(auto_now=True)
+    revoked = models.BooleanField(default=False)
+    @staticmethod
+    def h(t: str) -> str:
+        return hashlib.sha256(t.encode()).hexdigest()
+
+class Item(models.Model):
+    KINDS = [("note", "note"), ("tag", "tag"), ("folder", "folder")]
+    id = models.CharField(max_length=26, primary_key=True)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="items")
+    kind = models.CharField(max_length=6, choices=KINDS, default="note")
+    open_meta = models.JSONField(default=dict)     # sortKey, deleted, pinned, folderId, publish flags...
+    cipher_body = models.BinaryField(blank=True, default=b"")  # at M0: plaintext bytes; later E2EE blob
+    version = models.IntegerField(default=1)
+    deleted = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+class Change(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="changes")
+    seq = models.BigAutoField(primary_key=True)
+    item = models.ForeignKey(Item, on_delete=models.CASCADE, related_name="changes")
+    op = models.CharField(max_length=6, default="upsert")  # upsert|delete
+    created_at = models.DateTimeField(auto_now_add=True)
+
+def write_change(item, op="upsert"):
+    """Append-only change log entry, same transaction as item save."""
+    c = Change(user=item.user, item=item, op=op)
+    c.save(force_insert=True)
+    return c
