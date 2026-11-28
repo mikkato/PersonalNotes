@@ -127,7 +127,7 @@ void main() {
     await tester.pumpWidget(appScope(db));
     await tester.pump(const Duration(milliseconds: 100));
     final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
-    expect(app.themeMode, ThemeMode.system); // amoled maps via darkTheme
+    expect(app.themeMode, ThemeMode.dark); // amoled maps to dark + amoled scheme
     expect(app.darkTheme?.scaffoldBackgroundColor, const Color(0xFF000000));
     expect(app.theme?.colorScheme.primary, const Color(0xFF2F6FED));
   });
@@ -159,37 +159,36 @@ void main() {
     await tester.longPress(find.byKey(Key('note-$nid')));
     await tester.pumpAndSettle();
     expect(find.byKey(Key('menu-trash')), findsOneWidget);
+    // everything DB-touched runs inside runAsync: fake-async starves drift's
+    // native-thread replies (same pattern as fixes_test MAJOR-1)
     await tester.runAsync(() async {
       await tester.tap(find.byKey(Key('menu-trash')));
-      for (var i = 0; i < 60; i++) {
+      var trashed = false, restored = false;
+      for (var i = 0; i < 60 && !trashed; i++) {
         await tester.pump();
         await Future<void>.delayed(const Duration(milliseconds: 10));
         final row = await (db.select(db.items)
               ..where((tbl) => tbl.id.equals(nid)))
             .getSingle();
-        final meta = core.unsealNote(nid, _mk, row.bodyEnvelopeB64).meta;
-        if (meta['deleted'] == true) break;
+        trashed = core.unsealNote(nid, _mk, row.bodyEnvelopeB64).meta['deleted'] == true;
       }
-    });
-    await tester.pump();
-    expect(find.byKey(Key('trash-undo-snackbar')), findsOneWidget);
-    // undo → restored
-    await tester.runAsync(() async {
+      expect(trashed, isTrue, reason: 'menu trash did not persist');
+      // let the snackbar slide fully in before tapping undo
+      for (var i = 0; i < 15; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.byKey(Key('trash-undo-snackbar')), findsOneWidget);
       await tester.tap(find.text('Отменить'));
-      for (var i = 0; i < 60; i++) {
+      for (var i = 0; i < 60 && !restored; i++) {
         await tester.pump();
         await Future<void>.delayed(const Duration(milliseconds: 10));
         final row = await (db.select(db.items)
               ..where((tbl) => tbl.id.equals(nid)))
             .getSingle();
-        final meta = core.unsealNote(nid, _mk, row.bodyEnvelopeB64).meta;
-        if (meta['deleted'] == false) break;
+        restored = core.unsealNote(nid, _mk, row.bodyEnvelopeB64).meta['deleted'] == false;
       }
+      expect(restored, isTrue, reason: 'undo did not restore the note');
     });
-    final row = await (db.select(db.items)..where((tbl) => tbl.id.equals(nid)))
-        .getSingle();
-    expect(core.unsealNote(nid, _mk, row.bodyEnvelopeB64).meta['deleted'],
-        isFalse);
   });
 
   testWidgets('pin toggle via long-press menu persists pinned=true',
@@ -201,19 +200,17 @@ void main() {
     await tester.pumpAndSettle();
     await tester.runAsync(() async {
       await tester.tap(find.byKey(Key('menu-pin')));
-      for (var i = 0; i < 50; i++) {
+      var pinned = false;
+      for (var i = 0; i < 60 && !pinned; i++) {
+        await tester.pump();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
         final row = await (db.select(db.items)
               ..where((tbl) => tbl.id.equals(nid)))
             .getSingle();
-        final meta = core.unsealNote(nid, _mk, row.bodyEnvelopeB64).meta;
-        if (meta['pinned'] == true) break;
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        pinned = core.unsealNote(nid, _mk, row.bodyEnvelopeB64).meta['pinned'] == true;
       }
+      expect(pinned, isTrue, reason: 'menu pin did not persist');
     });
-    final row = await (db.select(db.items)..where((tbl) => tbl.id.equals(nid)))
-        .getSingle();
-    expect(core.unsealNote(nid, _mk, row.bodyEnvelopeB64).meta['pinned'],
-        isTrue);
   });
 
   // ---------- item 2/5: editor PopScope + IME toolbar ----------
@@ -226,7 +223,12 @@ void main() {
         container: container,
         child: MaterialApp(home: EditorScreen(noteId: nid))));
     await tester.pumpAndSettle();
-    expect(find.byType(PopScope), findsWidgets);
+    // PopScope<Object?> — exact byType(PopScope) wouldn't match the generic
+    // instantiation, so predicate-match the raw type.
+    expect(
+        find.byWidgetPredicate((w) =>
+            w is PopScope && w.canPop == true),
+        findsOneWidget);
     // markdown toolbar buttons render (bold/italic/list/…)
     expect(find.byTooltip('Жирный'), findsOneWidget);
     expect(find.byTooltip('Курсив'), findsOneWidget);
@@ -236,6 +238,12 @@ void main() {
     final tb = tester.getRect(find.byTooltip('Жирный'));
     final screen = tester.getRect(find.byType(Scaffold));
     expect(tb.bottom, lessThanOrEqualTo(screen.bottom + 0.5));
+    // MAJOR-1 flush in dispose writes via the orchestrator (real timers) —
+    // unmount + drain inside runAsync before tearDown closes the DB.
+    await tester.runAsync(() async {
+      await tester.pumpWidget(const SizedBox());
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
   });
 
   testWidgets('list has restorationId for scroll restore (§5.3)',
