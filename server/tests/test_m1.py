@@ -210,3 +210,24 @@ def test_admin_revisions_read_only(client, owner):
     assert r.status_code == 200
     r = admin_client.get("/admin/core/publishedpage/")
     assert r.status_code == 200
+
+def test_login_rate_limited(user_client):
+    """R3: >10 логин-попыток с одного IP за минуту -> 429."""
+    c, _, _ = user_client
+    codes = [c.post("/api/auth/login",
+                    {"email": "rl@example.com", "password": "***",
+                     "device_name": "x"},
+                    content_type="application/json").status_code
+             for _ in range(12)]
+    assert codes[-1] == 429
+
+def test_public_page_csp(user_client):
+    """R7: publish-страница отдаётся с жёсткой CSP."""
+    c, h, _ = user_client
+    it = make_note(c, h)
+    c.post(f"/api/items/{it['id']}/publish",
+           {"slug": "cspme", "snapshotHtml": "<p>hi</p>"},
+           content_type="application/json", **h)
+    r = c.get("/p/cspme/")
+    assert r.status_code == 200
+    assert "default-src 'none'" in r["Content-Security-Policy"]

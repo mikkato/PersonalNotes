@@ -15,6 +15,7 @@ from .serializers import (RegisterIn, LoginIn, RefreshIn, ItemIn,
 from .auth import make_access, make_refresh, JWTAuthentication
 from .ulid import ulid, valid_ulid
 from . import bus
+from .ratelimit import hit as _rl_hit, client_ip as _rl_ip
 
 def _err(msg, status=400, **extra):
     return JsonResponse({"error": msg, **extra}, status=status)
@@ -113,6 +114,8 @@ def _issue_session(user, device_name, platform):
 @authentication_classes([])
 @permission_classes([AllowAny])
 def register(request):
+    if not _rl_hit(f"reg:{_rl_ip(request)}", 5, 300):
+        return _err("too many requests", 429, retry_after=300)
     ser = RegisterIn(data=request.data)
     bad = _validate(ser)
     if bad is not None:
@@ -140,6 +143,8 @@ def register(request):
 @authentication_classes([])
 @permission_classes([AllowAny])
 def login(request):
+    if not _rl_hit(f"login:{_rl_ip(request)}", 10, 60):
+        return _err("too many requests", 429, retry_after=60)
     ser = LoginIn(data=request.data)
     bad = _validate(ser)
     if bad is not None:
@@ -159,6 +164,8 @@ def login(request):
 @permission_classes([AllowAny])
 @retry_on_locked
 def refresh(request):
+    if not _rl_hit(f"refresh:{_rl_ip(request)}", 30, 60):
+        return _err("too many requests", 429, retry_after=60)
     bad = _pat_not_allowed(request)   # PAT-заголовок на refresh-эндпоинте — 403 (§2.3, §7.1 #14)
     if bad is not None:
         return bad
@@ -452,7 +459,15 @@ def public_page(request, slug):
     pp = PublishedPage.objects.filter(slug=slug).select_related("item").first()
     if pp is None or pp.item.deleted:
         return _err("not found", 404)
-    return HttpResponse(pp.html, content_type="text/html; charset=utf-8")
+    resp = HttpResponse(pp.html, content_type="text/html; charset=utf-8")
+    # R7 (SECURITY-анализ): publish-HTML — user content на origin jin.mytolm.ru.
+    # Жёсткая CSP: никаких скриптов/фреймов/загрузок с чужих origin (stored-XSS containment).
+    resp["Content-Security-Policy"] = (
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; "
+        "media-src https:; frame-ancestors 'none'; base-uri 'none'")
+    resp["X-Content-Type-Options"] = "nosniff"
+    resp["Referrer-Policy"] = "no-referrer"
+    return resp
 
 @api_view(["GET"])
 def changes(request):
