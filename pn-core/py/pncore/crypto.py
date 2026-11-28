@@ -155,3 +155,47 @@ def unseal_note(item_id: str, mk: bytes, envelope_b64: str) -> tuple[str, dict[s
     if not isinstance(body, dict) or "text" not in body:
         raise SealError("bad body json")
     return body["text"], meta
+
+
+def _unseal_segments(item_id: str, mk: bytes, envelope_b64: str) -> tuple[dict, dict]:
+    """Shared §2 envelope decode → (meta dict, body dict); SealError on any tamper."""
+    try:
+        env = base64.b64decode(envelope_b64.encode("ascii"), validate=True)
+    except Exception as exc:  # noqa: BLE001
+        raise SealError(f"bad base64: {exc}") from exc
+    if len(env) < 1 + WRAPPED_DEK_LEN + 2 * (NONCE_LEN + TAG_LEN) or env[0] != VERSION_BYTE:
+        raise SealError("bad envelope header")
+    aad_base = item_id.encode("ascii")
+    wrapped = env[1:1 + WRAPPED_DEK_LEN]
+    meta_len = int.from_bytes(wrapped[:24], "big")
+    w_nonce = wrapped[24:24 + NONCE_LEN]
+    try:
+        dek = _x_decrypt(mk, w_nonce, wrapped[24 + NONCE_LEN:], aad_base + b"dek")
+    except Exception as exc:  # noqa: BLE001
+        raise SealError("wrappedDEK auth failed") from exc
+    rest = env[1 + WRAPPED_DEK_LEN:]
+    if len(rest) < meta_len:
+        raise SealError("truncated envelope")
+    sealed_meta, sealed_body = rest[:meta_len], rest[meta_len:]
+    if len(sealed_meta) < NONCE_LEN + TAG_LEN or len(sealed_body) < NONCE_LEN + TAG_LEN:
+        raise SealError("segment too short")
+    try:
+        meta_bytes = _x_decrypt(dek, sealed_meta[:NONCE_LEN], sealed_meta[NONCE_LEN:],
+                                aad_base + b"meta")
+        body_bytes = _x_decrypt(dek, sealed_body[:NONCE_LEN], sealed_body[NONCE_LEN:],
+                                aad_base + b"body")
+    except Exception as exc:  # noqa: BLE001
+        raise SealError("meta/body auth failed") from exc
+    meta = json.loads(meta_bytes.decode("utf-8"))
+    body = json.loads(body_bytes.decode("utf-8"))
+    if not isinstance(body, dict):
+        raise SealError("bad body json")
+    return meta, body
+
+
+def unseal_tagfolder(item_id: str, mk: bytes, envelope_b64: str) -> dict:
+    """Тот же §2-конверт, тело {"name":...,"index":int} → dict (PAT_MCP_DESIGN §5.1)."""
+    meta, body = _unseal_segments(item_id, mk, envelope_b64)
+    if "name" not in body:
+        raise SealError("bad tagfolder body json")
+    return body

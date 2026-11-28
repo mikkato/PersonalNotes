@@ -15,6 +15,9 @@ META = {"title": "hi", "tags": [], "pinned": False, "folderId": None,
         "markdown": True, "deleted": False, "trashedAt": None}
 
 
+PAT = "pn_" + "Q" * 43  # well-formed PAT (PAT_MCP_DESIGN §1)
+
+
 class FakeServer:
     """M0 wire shape: POST /api/items, PUT If-Match, /api/sync/changes."""
 
@@ -22,6 +25,7 @@ class FakeServer:
         self.items = {}          # id -> payload dict
         self.seq = 0
         self.changes = []
+        self.pat_seen = []       # Authorization headers on authed endpoints
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         p = request.url.path
@@ -30,6 +34,13 @@ class FakeServer:
             if b["email"] == EMAIL and b["password"] == PW:
                 return httpx.Response(200, json={"access": "tok", "refresh": "r1"})
             return httpx.Response(401, json={"error": "bad"})
+        # PAT branch: on authed endpoints a `Bearer pn_...` header must be present
+        # and is accepted as-is; anything else is 401 (mirrors server PATAuthentication).
+        if p == "/api/items" or p.startswith("/api/items/") or p == "/api/sync/changes":
+            auth_hdr = request.headers.get("Authorization", "")
+            self.pat_seen.append(auth_hdr)
+            if auth_hdr != f"Bearer {PAT}":
+                return httpx.Response(401, json={"error": "bad token"})
         if p == "/api/items":
             b = json.loads(request.content)
             iid = b["id"]
@@ -75,13 +86,43 @@ def srv():
 
 
 def make_client(srv, **kw) -> SyncClient:
+    kw.setdefault("pat", PAT)     # authed mode for FakeServer's PAT branch
     c = SyncClient("http://test", EMAIL, password=PW,
                    transport=httpx.MockTransport(srv.handle), **kw)
     return c
 
 
-def test_login_ok(srv):
+def test_pat_header_sent_and_login_noop(srv):
     c = make_client(srv)
+    c.login()                        # PAT mode: no-op, no /api/auth/login call
+    assert c.access_token is None
+    c.new_note(ITEM, "hi", META)
+    rep = c.push()
+    assert rep["pushed"] == [ITEM]
+    assert all(h == f"Bearer {PAT}" for h in srv.pat_seen)
+    assert srv.pat_seen              # at least one authed request went out
+
+
+def test_pat_pull_works_without_login(srv):
+    c1 = make_client(srv)
+    c1.new_note(ITEM, "via pat", META)
+    c1.push()
+    c2 = make_client(srv)
+    rep = c2.pull()
+    assert ITEM in rep["applied"]
+    text, _ = c2.get_note(ITEM)
+    assert text == "via pat"
+
+
+def test_login_without_password_or_pat_raises(srv):
+    c = SyncClient("http://test", EMAIL,
+                   transport=httpx.MockTransport(srv.handle))
+    with pytest.raises(RuntimeError):
+        c.login()
+
+
+def test_login_ok(srv):
+    c = make_client(srv, pat=None)   # JWT-режим: login реально вызывается
     c.login()
     assert c.access_token == "tok"
 

@@ -19,4 +19,6 @@ urlpatterns = [
     path("api/events", v.events),
     path("api/devices", v.devices),
     path("api/devices/<uuid:device_id>/revoke", v.revoke_device),
+    path("api/pat", v.pat_collection),
+    path("api/pat/<uuid:pat_id>/revoke", v.pat_revoke),
 ]

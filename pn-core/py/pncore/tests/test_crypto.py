@@ -11,6 +11,7 @@ from pncore.crypto import (
     mk_from_password,
     seal_note,
     unseal_note,
+    unseal_tagfolder,
 )
 
 VECTORS_DIR = Path(__file__).resolve().parents[3] / "vectors"
@@ -91,6 +92,42 @@ def test_aad_segment_roles_not_interchangeable(mk):
 def test_meta_as_json_string(mk):
     env = seal_note(ITEM, mk, "t", json.dumps(META, ensure_ascii=False))
     assert unseal_note(ITEM, mk, env)[1] == META
+
+
+def test_unseal_tagfolder_roundtrip(mk):
+    """§5.1: tag/folder конверт — тело {"name","index"}; tamper/wrong-id → SealError."""
+    body_meta = {"title": "", "tags": [], "pinned": False, "folderId": None,
+                 "markdown": False, "deleted": False, "trashedAt": None}
+    # note-envelope (body {"text"}) не подходит tagfolder-unseal
+    env_text = seal_note(ITEM, mk, "not a tag", body_meta)
+    with pytest.raises(SealError):
+        unseal_tagfolder(ITEM, mk, env_text)   # body has "text", not "name"
+
+    # канонический tag/folder конверт: тот же §2, тело {"name","index"} (PROTOCOL §2)
+    from pncore.crypto import KEY_LEN, NONCE_LEN, VERSION_BYTE, _rand, _x_encrypt
+    name_body = json.dumps({"name": "Важное 📁", "index": 3}, ensure_ascii=False,
+                           separators=(",", ":")).encode("utf-8")
+    meta_bytes = json.dumps(body_meta, ensure_ascii=False,
+                            separators=(",", ":")).encode("utf-8")
+    aad = ITEM.encode("ascii")
+    dek = _rand(KEY_LEN)
+    wn = _rand(NONCE_LEN)
+    sm_n = _rand(NONCE_LEN)
+    sb_n = _rand(NONCE_LEN)
+    sealed_meta = sm_n + _x_encrypt(dek, sm_n, meta_bytes, aad + b"meta")
+    sealed_body = sb_n + _x_encrypt(dek, sb_n, name_body, aad + b"body")
+    envelope = (bytes([VERSION_BYTE])
+                + len(sealed_meta).to_bytes(24, "big") + wn + _x_encrypt(mk, wn, dek, aad + b"dek")
+                + sealed_meta + sealed_body)
+    import base64 as _b64
+    env = _b64.b64encode(envelope).decode()
+    assert unseal_tagfolder(ITEM, mk, env) == {"name": "Важное 📁", "index": 3}
+    # tamper → SealError
+    with pytest.raises(SealError):
+        unseal_tagfolder(ITEM, mk, _flip(env, None, 5))
+    # wrong item id (AAD binding) → SealError
+    with pytest.raises(SealError):
+        unseal_tagfolder(ITEM2, mk, env)
 
 
 def test_kdf_salt_lowercase(mk):

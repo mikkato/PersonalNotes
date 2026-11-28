@@ -1,6 +1,6 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
-from .models import User, Invite, DeviceSession, Item, ItemRevision, PublishedPage, Change
+from .models import User, Invite, DeviceSession, Pat, Item, ItemRevision, PublishedPage, Change
 
 @admin.register(User)
 class UserAdmin(BaseUserAdmin):
@@ -32,6 +32,17 @@ class DeviceAdmin(admin.ModelAdmin):
     @admin.action(description="Revoke")
     def revoke(self, request, qs):
         qs.update(revoked=True)
+
+@admin.register(Pat)
+class PatAdmin(admin.ModelAdmin):
+    list_display = ["name", "user", "prefix", "scopes", "expires_at", "last_used_at", "revoked"]
+    list_filter = ["revoked"]
+    search_fields = ["name", "prefix", "user__email"]
+    readonly_fields = ["prefix", "token_hash", "created_at"]
+    actions = ["revoke"]
+    @admin.action(description="Revoke")
+    def revoke(self, request, qs): qs.update(revoked=True)
+    def has_add_permission(self, request): return False  # секрета всё равно нет
 
 @admin.register(Item)
 class ItemAdmin(admin.ModelAdmin):

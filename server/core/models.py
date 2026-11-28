@@ -61,6 +61,36 @@ class DeviceSession(models.Model):
     def h(t: str) -> str:
         return hashlib.sha256(t.encode()).hexdigest()
 
+class Pat(models.Model):
+    """Long-lived Bearer token `pn_<secret>`; server stores only SHA-256 hash (PAT_MCP_DESIGN §1)."""
+    SCOPES = ("read", "write", "publish")
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="pats")
+    name = models.CharField(max_length=100)                 # "claude-desktop", "backup-cron"
+    scopes = models.JSONField(default=list)                 # ["read","write"] ⊆ SCOPES
+    prefix = models.CharField(max_length=16)                # "pn_Ab3dEf9" — first 11 chars, for lists
+    token_hash = models.CharField(max_length=64, unique=True)  # sha256 hex of the WHOLE token
+    expires_at = models.DateTimeField(null=True, blank=True)   # null = never
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    revoked = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    @staticmethod
+    def h(t: str) -> str: return hashlib.sha256(t.encode()).hexdigest()
+
+    @classmethod
+    def create_for(cls, user, name, scopes, expires_at=None) -> tuple["Pat", str]:
+        secret = secrets.token_urlsafe(32)          # 43 chars [A-Za-z0-9_-]
+        plain = "pn_" + secret                      # 46 chars total
+        pat = cls.objects.create(user=user, name=name, scopes=sorted(scopes),
+                                 prefix=plain[:11], token_hash=cls.h(plain),
+                                 expires_at=expires_at)
+        return pat, plain                           # plain shown EXACTLY ONCE
+
+    @property
+    def active(self) -> bool:
+        return not self.revoked and (self.expires_at is None or self.expires_at > timezone.now())
+
 class Item(models.Model):
     KINDS = [("note", "note"), ("tag", "tag"), ("folder", "folder")]
     id = models.CharField(max_length=26, primary_key=True)
