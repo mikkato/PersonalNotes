@@ -6,6 +6,8 @@ from django.db.models.signals import pre_delete
 from django.dispatch import receiver
 from django.utils import timezone
 
+from .ulid import ulid
+
 class UserManager(BaseUserManager):
     def create_user(self, email, password=None, **kw):
         u = self.model(email=self.normalize_email(email), **kw)
@@ -96,7 +98,7 @@ class Pat(models.Model):
 
 class Item(models.Model):
     KINDS = [("note", "note"), ("tag", "tag"), ("folder", "folder")]
-    id = models.CharField(max_length=26, primary_key=True)
+    id = models.CharField(max_length=26, primary_key=True, default=ulid)
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="items")
     kind = models.CharField(max_length=6, choices=KINDS, default="note")
     open_meta = models.JSONField(default=dict)     # sortKey, deleted, pinned, folderId, publish flags...
