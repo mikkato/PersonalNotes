@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+body{font-family:var(--font-sans,system-ui);color:var(--foreground);padding:4px 2px}
+h1{font-size:17px;margin:0 0 2px}h2{font-size:13px;margin:18px 0 8px;color:var(--muted-foreground);text-transform:uppercase;letter-spacing:.06em}
+.sub{color:var(--muted-foreground);font-size:12px;margin-bottom:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
+.card{border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--card)}
+.card b{font-size:20px;display:block}.card span{font-size:11px;color:var(--muted-foreground)}
+.ok{color:#3fb950}.warn{color:#d29922}.bad{color:#f85149}
+.bar{height:6px;border-radius:3px;background:var(--border);margin-top:6px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--accent)}
+.row{display:flex;justify-content:space-between;font-size:12px;margin-top:6px}
+table{width:100%;border-collapse:collapse;font-size:12px}
+td,th{text-align:left;padding:5px 8px;border-bottom:1px solid var(--border)}
+th{color:var(--muted-foreground);font-weight:500;font-size:11px}
+button.act{border:1px solid var(--border);background:var(--card);color:var(--foreground);border-radius:8px;padding:7px 12px;font-size:12px;cursor:pointer;margin:4px 6px 0 0}
+button.act:hover{border-color:var(--accent)}
+</style></head><body>
+<h1>PersonalNotes — утро 29.11.2026</h1>
+<div class="sub">Прод на .63 жив · main=71add5f всё запушено · бары зелёные · рой: 3 кодера + 4 аналитика</div>
+
+<h2>Вехи</h2>
+<div class="grid">
+<div class="card"><b class="ok">95%</b><span>M0 сервер</span><div class="bar"><i style="width:95%"></i></div></div>
+<div class="card"><b class="ok">85%</b><span>M1 sync/крипто</span><div class="bar"><i style="width:85%"></i></div></div>
+<div class="card"><b>75%</b><span>M2 Android</span><div class="bar"><i style="width:75%"></i></div></div>
+<div class="card"><b class="warn">50%</b><span>M3 MCP/PWA</span><div class="bar"><i style="width:50%"></i></div></div>
+<div class="card"><b class="bad">35%</b><span>M4 прод</span><div class="bar"><i style="width:35%"></i></div></div>
+</div>
+
+<h2>Тесты (фактический прогон ночи)</h2>
+<div class="grid">
+<div class="card"><b class="ok">55</b><span>server</span></div>
+<div class="card"><b class="ok">105</b><span>pncore-py</span></div>
+<div class="card"><b class="ok">64</b><span>mcp</span></div>
+<div class="card"><b class="ok">29</b><span>pncore-dart</span></div>
+<div class="card"><b class="ok">29</b><span>flutter</span></div>
+<div class="card"><b class="ok">50</b><span>pwa vitest</span></div>
+</div>
+
+<h2>Реестр рисков (ночь)</h2>
+<table>
+<tr><th>Риск</th><th>Статус</th></tr>
+<tr><td>R2 секреты (ротация PN_SECRET_KEY, пароль владельца, .env.bad.1 удалён)</td><td class="ok">закрыт</td></tr>
+<tr><td>R3 брутфорс логина → rate-limit 10/мин (в проде: 11-я = 429)</td><td class="ok">закрыт</td></tr>
+<tr><td>R7 stored-XSS на /p/* → CSP default-src 'none'</td><td class="ok">закрыт</td></tr>
+<tr><td>R1 бэкапы Litestream → ждёт S3 на big-nas (порт 9000 закрыт)</td><td class="bad">ждёт вас</td></tr>
+<tr><td>R5 edge jin.mytolm.ru → cert+SNI-map на .13/.200 (шаги в DEPLOY_M4)</td><td class="bad">ждёт вас</td></tr>
+<tr><td>R4 2FA TOTP · R6 SSE-ticket · recovery kit · PWA-sync</td><td class="warn">в плане</td></tr>
+</table>
+
+<h2>Ваш следующий ход</h2>
+<button class="act" data-hermes-send="Включай CI: подтверждаю gh auth refresh-scopes -s workflow">Включить CI (scope workflow)</button>
+<button class="act" data-hermes-send="По бэкапам: MinIO на big-nas вот такие параметры: …">Дать параметры S3</button>
+<button class="act" data-hermes-send="Edge готов — cert jin на .13 выпущен, SNI-map добавлен. Доводи M4">Edge сделан — доводи M4</button>
+<button class="act" data-hermes-send="Делай recovery kit (age + 12 кодов) по SPEC 2.3">Делай recovery kit</button>
+<p class="sub" style="margin-top:10px">Полный отчёт: docs/REPORT_2026-11-29.md · прод-инструкция: docs/DEPLOY_M4.md</p>
+</body></html>
