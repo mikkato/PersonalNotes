@@ -1,0 +1,32 @@
+{
+ "kdf": {
+  "alg": "argon2id",
+  "m": 65536,
+  "t": 3,
+  "p": 1,
+  "saltScheme": "SHA256(\"pn/v1|\"+lowercase(email))",
+  "hkdf": {
+   "alg": "HKDF-SHA256",
+   "salt": "pn/mk",
+   "info": "",
+   "len": 32
+  }
+ },
+ "vectors": [
+  {
+   "email": "alice@example.com",
+   "password": "correcТ-конь♥123",
+   "masterKeyHex": "08ba05eb3168e0e674b7fecb62c8dd86cd76268396e02e41da3618ea2aca0d98"
+  },
+  {
+   "email": "Bob@Example.COM",
+   "password": "",
+   "masterKeyHex": "9a92a245bbd9ce18145cabb03fcdadfe250a0bd9a232193fd35bc7669cbd0786"
+  },
+  {
+   "email": "user+tag@поддомен.рф",
+   "password": "🔑пароль-🚀",
+   "masterKeyHex": "14dd8415e9414b420576ceeb327a6bb09f1d8131b1c763b292c2df79b2a5d05b"
+  }
+ ]
+}

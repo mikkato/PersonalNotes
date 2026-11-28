@@ -1,0 +1,68 @@
+{
+ "name": "tags-removal",
+ "base": {
+  "text": "t",
+  "meta": {
+   "title": "",
+   "tags": [
+    "x",
+    "y",
+    "z"
+   ],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "deleted": false,
+   "trashedAt": null
+  },
+  "updatedAt": "2026-01-01T00:00:00.000Z"
+ },
+ "local": {
+  "text": "t",
+  "meta": {
+   "title": "",
+   "tags": [
+    "x",
+    "z"
+   ],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "deleted": false,
+   "trashedAt": null
+  },
+  "updatedAt": "2026-01-02T00:00:00.000Z"
+ },
+ "remote": {
+  "text": "t",
+  "meta": {
+   "title": "",
+   "tags": [
+    "z"
+   ],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "deleted": false,
+   "trashedAt": null
+  },
+  "updatedAt": "2026-01-03T00:00:00.000Z"
+ },
+ "expected": {
+  "text": "t",
+  "meta": {
+   "title": "t",
+   "tags": [
+    "x",
+    "z"
+   ],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "trashedAt": null,
+   "deleted": false
+  },
+  "updatedAt": "2026-01-03T00:00:00.000Z",
+  "flags": {}
+ }
+}

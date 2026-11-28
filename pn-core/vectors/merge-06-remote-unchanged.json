@@ -1,0 +1,56 @@
+{
+ "name": "remote-unchanged",
+ "base": {
+  "text": "hello world",
+  "meta": {
+   "title": "",
+   "tags": [],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "deleted": false,
+   "trashedAt": null
+  },
+  "updatedAt": "2026-01-01T00:00:00.000Z"
+ },
+ "local": {
+  "text": "hello small world",
+  "meta": {
+   "title": "",
+   "tags": [],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "deleted": false,
+   "trashedAt": null
+  },
+  "updatedAt": "2026-01-02T00:00:00.000Z"
+ },
+ "remote": {
+  "text": "hello world",
+  "meta": {
+   "title": "",
+   "tags": [],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "deleted": false,
+   "trashedAt": null
+  },
+  "updatedAt": "2026-01-01T00:00:00.000Z"
+ },
+ "expected": {
+  "text": "hello small world",
+  "meta": {
+   "title": "hello small world",
+   "tags": [],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "trashedAt": null,
+   "deleted": false
+  },
+  "updatedAt": "2026-01-02T00:00:00.000Z",
+  "flags": {}
+ }
+}

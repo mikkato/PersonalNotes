@@ -73,6 +73,23 @@ class Item(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+class ItemRevision(models.Model):
+    """Snapshot of the FINAL state of version N, created on every successful PUT/revert."""
+    item = models.ForeignKey(Item, on_delete=models.CASCADE, related_name="revisions")
+    version = models.IntegerField()
+    body = models.BinaryField()                       # opaque envelope bytes (BlobField)
+    open_meta = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        unique_together = [("item", "version")]
+        ordering = ["-version"]
+
+class PublishedPage(models.Model):
+    slug = models.CharField(max_length=64, unique=True)
+    item = models.ForeignKey(Item, on_delete=models.CASCADE, related_name="published_pages")
+    html = models.TextField()
+    updated_at = models.DateTimeField(auto_now=True)
+
 class Change(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="changes")
     seq = models.BigAutoField(primary_key=True)

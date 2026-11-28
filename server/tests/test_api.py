@@ -1,3 +1,4 @@
+import base64
 import time
 import pytest
 from django.utils import timezone
@@ -71,17 +72,19 @@ def test_device_list(client, invite):
 def test_item_crud_and_conflict(client, invite):
     data = register(client, invite)
     h = auth(data)
-    r = client.post("/api/items", {"kind": "note", "body": "hello", "openMeta": {"pinned": True}},
+    hello = base64.b64encode(b"hello").decode()
+    edited = base64.b64encode(b"edited").decode()
+    r = client.post("/api/items", {"kind": "note", "body": hello, "openMeta": {"pinned": True}},
                     content_type="application/json", **h)
     assert r.status_code == 201
     it = r.json()
     assert it["version"] == 1 and it["openMeta"]["pinned"] is True
     # stale If-Match -> 409 with server state
-    r = client.put(f"/api/items/{it['id']}", {"body": "edited", "openMeta": {}},
+    r = client.put(f"/api/items/{it['id']}", {"body": edited, "openMeta": {}},
                    content_type="application/json", HTTP_IF_MATCH="99", **h)
-    assert r.status_code == 409 and r.json()["server"]["body"] == "hello"
+    assert r.status_code == 409 and r.json()["server"]["body"] == hello
     # correct If-Match
-    r = client.put(f"/api/items/{it['id']}", {"body": "edited", "openMeta": {}},
+    r = client.put(f"/api/items/{it['id']}", {"body": edited, "openMeta": {}},
                    content_type="application/json", HTTP_IF_MATCH="1", **h)
     assert r.status_code == 200 and r.json()["version"] == 2
 
@@ -90,7 +93,7 @@ def test_changes_feed_cursor(client, invite):
     h = auth(data)
     ids = []
     for i in range(3):
-        r = client.post("/api/items", {"kind": "note", "body": f"n{i}"},
+        r = client.post("/api/items", {"kind": "note", "body": base64.b64encode(f"n{i}".encode()).decode()},
                         content_type="application/json", **h)
         ids.append(r.json()["id"])
     r = client.get("/api/sync/changes?cursor=0", **h)
@@ -112,12 +115,13 @@ def test_changes_feed_cursor(client, invite):
 def test_soft_delete_via_open_meta(client, invite):
     data = register(client, invite)
     h = auth(data)
-    r = client.post("/api/items", {"kind": "note", "body": "x"}, content_type="application/json", **h)
+    x = base64.b64encode(b"x").decode()
+    r = client.post("/api/items", {"kind": "note", "body": x}, content_type="application/json", **h)
     it = r.json()
-    r = client.put(f"/api/items/{it['id']}", {"body": "x", "openMeta": {"deleted": True}},
+    r = client.put(f"/api/items/{it['id']}", {"body": x, "openMeta": {"deleted": True}},
                    content_type="application/json", HTTP_IF_MATCH=str(it["version"]), **h)
     assert r.json()["deleted"] is True
 
 def test_no_auth_rejected(client):
     assert client.get("/api/sync/changes").status_code in (401, 403)
-    assert client.post("/api/items", {"body": "x"}, content_type="application/json").status_code in (401, 403)
+    assert client.post("/api/items", {"body": base64.b64encode(b"x").decode()}, content_type="application/json").status_code in (401, 403)
