@@ -1,0 +1,144 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../state/providers.dart';
+import 'screens/editor_screen.dart';
+import 'screens/folders_screen.dart';
+import 'screens/notes_list.dart';
+import 'screens/settings_screen.dart';
+import 'screens/tags_screen.dart';
+import 'screens/trash_screen.dart';
+
+/// 3-pane shell (design §6): ≥600dp → NavigationRail + list + editor;
+/// narrow (<600dp) → list with back-stack navigation to editor.
+class ShellScreen extends ConsumerStatefulWidget {
+  const ShellScreen({super.key});
+
+  @override
+  ConsumerState<ShellScreen> createState() => _ShellScreenState();
+}
+
+class _ShellScreenState extends ConsumerState<ShellScreen>
+    with WidgetsBindingObserver {
+  int _rail = 0; // 0 notes, 1 trash, 2 tags, 3 folders, 4 settings
+  String? _selectedId;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ref.read(notesProvider.notifier).refresh();
+      ref.read(orchestratorProvider).syncNow();
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // trigger (b): resume from paused (design §4)
+    if (state == AppLifecycleState.resumed) {
+      ref.read(orchestratorProvider).syncNow();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final wide = MediaQuery.sizeOf(context).width >= 600;
+    final body = switch (_rail) {
+      1 => const TrashScreen(),
+      2 => const TagsScreen(),
+      3 => const FoldersScreen(),
+      4 => const SettingsScreen(),
+      _ => NotesListScreen(
+          selectedId: _selectedId,
+          onSelect: (id) {
+            if (wide) {
+              setState(() => _selectedId = id);
+            } else {
+              Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => EditorScreen(noteId: id)));
+            }
+          },
+        ),
+    };
+    if (!wide) {
+      return Scaffold(
+        body: body,
+        floatingActionButton: _rail == 0
+            ? FloatingActionButton(
+                key: const Key('new-note'),
+                onPressed: () => _createNote(wide),
+                child: const Icon(Icons.add))
+            : null,
+      );
+    }
+    return Scaffold(
+      body: Row(
+        children: [
+          NavigationRail(
+            selectedIndex: _rail,
+            onDestinationSelected: (i) => setState(() => _rail = i),
+            extended: MediaQuery.sizeOf(context).width >= 900,
+            labelType: MediaQuery.sizeOf(context).width >= 900
+                ? NavigationRailLabelType.none
+                : NavigationRailLabelType.all,
+            destinations: const [
+              NavigationRailDestination(
+                  icon: Icon(Icons.edit_note), label: Text('Заметки')),
+              NavigationRailDestination(
+                  icon: Icon(Icons.delete_outline), label: Text('Корзина')),
+              NavigationRailDestination(
+                  icon: Icon(Icons.label_outline), label: Text('Теги')),
+              NavigationRailDestination(
+                  icon: Icon(Icons.folder_outlined), label: Text('Папки')),
+              NavigationRailDestination(
+                  icon: Icon(Icons.settings_outlined), label: Text('Настройки')),
+            ],
+            trailing: Expanded(
+              child: Align(
+                alignment: Alignment.bottomCenter,
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: FloatingActionButton(
+                      heroTag: 'rail-new',
+                      onPressed: () => _createNote(wide),
+                      child: const Icon(Icons.add)),
+                ),
+              ),
+            ),
+          ),
+          const VerticalDivider(width: 1),
+          SizedBox(width: 300, child: body),
+          const VerticalDivider(width: 1),
+          Expanded(
+            child: _rail == 0 && _selectedId != null
+                ? EditorScreen(noteId: _selectedId!)
+                : Center(
+                    child: Text('Выберите заметку',
+                        style: Theme.of(context).textTheme.bodyMedium)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _createNote(bool wide) async {
+    final id = await createEmptyNote(ref);
+    if (!mounted) return;
+    if (wide) {
+      setState(() {
+        _rail = 0;
+        _selectedId = id;
+      });
+    } else {
+      Navigator.of(context)
+          .push(MaterialPageRoute(builder: (_) => EditorScreen(noteId: id)));
+    }
+  }
+}

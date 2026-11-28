@@ -1,0 +1,16 @@
+name: pncore
+description: PersonalNotes core (crypto/merge/ulid/sync) — pure Dart mirror of pncore-py.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: '>=3.9.0 <4.0.0'
+
+dependencies:
+  pointycastle: ^3.9.1
+  argon2: ^1.0.1
+  crypto: ^3.0.6
+  http: ^1.2.0
+
+dev_dependencies:
+  test: ^1.25.0
