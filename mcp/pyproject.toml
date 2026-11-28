@@ -1,0 +1,31 @@
+[project]
+name = "pnmcp"
+version = "0.1.0"
+description = "MCP-сервер PersonalNotes поверх pncore (E2EE-клиентский стек)"
+requires-python = ">=3.14"
+dependencies = [
+    "mcp>=1.2.0",
+    "pncore",
+]
+
+[project.scripts]
+pnmcp = "pnmcp.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["pnmcp"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.uv.sources]
+pncore = { path = "../pn-core/py", editable = true }
