@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "MCP-сервер PersonalNotes поверх pncore (E2EE-клиентский стек)"
 requires-python = ">=3.14"
 dependencies = [
+    "markdown-it-py>=4.3.0",
     "mcp>=1.2.0,<2",   # дизайн заморожен на mcp.server.fastmcp (в v2 переименован в MCPServer)
     "pncore",
 ]

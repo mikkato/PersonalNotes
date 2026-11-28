@@ -15,6 +15,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from pncore.sync import ulid, now_iso
 from .client import ScopeError, Session
+from .render import render_snapshot, slugify
 
 ULID_ALPHABET = set("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
 
@@ -211,3 +212,51 @@ def trash_note(session: Session, id: str) -> dict:
 
 def restore_note(session: Session, id: str) -> dict:
     return _set_trashed(session, id, False)
+
+
+# ---------------- publish (scope: publish; PAT_MCP_DESIGN §5.3, M3) ----------------
+
+def publish_note(session: Session, id: str, slug: str | None = None) -> dict:
+    """Опубликовать read-only HTML-снапшот (SPEC §2.1 /p/<slug>/).
+
+    Текст расшифровывается локально, markdown рендерится клиентски
+    (raw HTML экранируется, pn://<id> -> /p/<slug>/ для опубликованных целей,
+    иначе — plain text), снимок POST'ится на сервер (scope publish)."""
+    _gate(session, "publish")
+    _check_id(id)
+    with _http_errors():
+        session.full_sync()          # publish-подобная запись — полный sync (§6)
+    note = session.cache.get_note(id)
+    if note is None:
+        raise ToolError("not found")
+    if note["deleted"]:
+        raise ToolError("note is trashed")
+    html = render_snapshot(note["text"], session.cache.published_slugs())
+    slug = slug or slugify(note["title"] or "", fallback=id.lower())
+    http = session.client._http
+    with _http_errors():
+        r = http.post(f"/api/items/{id}/publish",
+                      json={"slug": slug, "snapshotHtml": html},
+                      headers=session.client._headers())
+        r.raise_for_status()
+        url = r.json().get("url", f"/p/{slug}/")
+        session.full_sync()          # сервер поднял version/openMeta.published
+    return {"id": id, "slug": slug, "url": url,
+            "publishedSlug": session.client.items[id].published_slug}
+
+
+def unpublish_note(session: Session, id: str) -> dict:
+    """Снять публикацию (DELETE /api/items/<id>/publish, scope publish)."""
+    _gate(session, "publish")
+    _check_id(id)
+    with _http_errors():
+        session.full_sync()
+    if session.cache.get_note(id) is None:
+        raise ToolError("not found")
+    http = session.client._http
+    with _http_errors():
+        r = http.request("DELETE", f"/api/items/{id}/publish",
+                         headers=session.client._headers())
+        r.raise_for_status()
+        session.full_sync()
+    return {"id": id, "published": False}

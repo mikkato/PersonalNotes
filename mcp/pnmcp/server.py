@@ -90,6 +90,20 @@ def restore_note(id: str) -> dict:  # noqa: A002
     return tools.restore_note(_sess(), id)
 
 
+@mcp.tool()
+def publish_note(id: str, slug: str | None = None) -> dict:  # noqa: A002
+    """Опубликовать HTML-снапшот заметки (scope publish):
+    {id, slug, url, publishedSlug}. Markdown рендерится клиентски, pn://-ссылки
+    на опубликованные заметки конвертируются в /p/<slug>/."""
+    return tools.publish_note(_sess(), id, slug=slug)
+
+
+@mcp.tool()
+def unpublish_note(id: str) -> dict:  # noqa: A002
+    """Снять публикацию (scope publish): {id, published:false}."""
+    return tools.unpublish_note(_sess(), id)
+
+
 def main() -> None:
     global _session
     try:

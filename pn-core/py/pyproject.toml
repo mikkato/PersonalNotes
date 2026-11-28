@@ -27,4 +27,6 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["pncore/tests"]
 pythonpath = ["."]
+markers = ["slow: live-server E2E (subprocess dev-server; медленный)"]
+addopts = "-m 'not slow'"
 

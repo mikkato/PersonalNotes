@@ -1,47 +1,28 @@
-# Деплой PersonalNotes на homelab (M4) — пошаговый план
+# Деплой PersonalNotes на homelab (M4)
+# Обновлено 2026-11-29 по факту живого деплоя (агент, ssh-ключ). Host .63 = llm-storage (docker 29.1).
+# Репозиторий на хосте: /home/mikkato/PersonalNotes (read-only deploy-ключ, core.sshCommand настроен).
 
-Нужна домашняя сеть (Pritunl). Все команды с этой машины при подключённом VPN; host .63 = llm-storage.
+## Статус (проверено живыми пробами, 2026-11-29 ~01:30)
+- [x] Контейнер `server-pnserver-1` живёт на .63: 127.0.0.1:9447→8000, restart=unless-stopped, RestartCount=0
+- [x] .env на хосте (600): владелец tolmachev.me@gmail.com; пароль = server/.env PN_BOOTSTRAP_PASSWORD (только на .63, в git не попадает)
+- [x] Миграции применены; curl: /api/sync/changes → 401 без токена, /api/auth/login → 200 с токеном
+- [x] compose: healthcheck (TCP 8000), ротация логов 10m×3
+- [x] volume server_pn-data → /var/lib/docker/volumes/server_pn-data/_data (диск / 28% занято, 68G свободно)
+- [x] nginx-jin.conf — TLS-терминатор на .63:9446 → proxy_pass 127.0.0.1:9447 (порт compose = 9447 СПЕЦИАЛЬНО: 9446 занимает nginx)
+- [x] netdata уже стоит на .63
 
-## 0. Предварительно (проверить доступность)
-```bash
-ping -n 1 192.168.1.63          # должен отвечать
-ssh <user>@192.168.1.63         # если есть ssh; иначе через ваш способ администрирования
-```
+## Осталось
+### Только пользователь (нет доступа с агента)
+1. **Cert**: .13 → `certbot -d jin.mytolm.ru` (per-domain схема) + whitelist cert-export.sh.
+2. **Edge SNI-map** (.13/.200): записи `jin.mytolm.ru` там НЕТ (DNS jin → 170.168.100.53 = публичный edge; с SNI=jin сейчас дефолтный бэкенд). Добавить upstream 192.168.1.63:9446; уточнить proxy_protocol (listen в nginx-jin.conf без него — расскомментировать при необходимости), reload.
+3. **S3 big-nas (.64)**: 9000 закрыт, 443 без HTTP — подтвердить/поднять MinIO, дать endpoint/бакет/ключи.
 
-## 1. Код на .63
-- git clone этого репо (или `git pull` если уже лежит рядом с joplin).
-- `cd server && cp .env.example .env` (создать, если нет) и заполнить:
-  - `PN_SECRET_KEY` — сгенерировать: `python -c "import secrets;print(secrets.token_urlsafe(64))"`
-  - `PN_BOOTSTRAP_EMAIL` / `PN_BOOTSTRAP_PASSWORD` — владелец (создаётся при первом старте, роль owner).
-- `docker compose up -d --build` → контейнер слушает `127.0.0.1:9446`.
+### Агент (после пунктов выше)
+4. .63: install -d /etc/nginx/ssl/jin.mytolm.ru; cert-sync.sh в cron; ln -s deploy/nginx-jin.conf → sites-enabled; nginx -t && reload.
+5. Litestream sidecar (server/litestream.yml.example) + restore drill (integrity_check + count core_item).
+6. Снаружи: `curl -s https://jin.mytolm.ru/api/sync/changes` → JSON 401.
 
-## 2. Edge (регламент skills/home-lab-network)
-- SNI-map `jin.mytolm.ru` уже есть → переключить upstream `:9445` (joplin) на `:9446`.
-- конфиг `deploy/nginx-jin.conf` — уже на :9446; положить в конфиги nginx на .13/.200/.63 согласно регламенту.
-- `nginx -s reload` на .13/.200/.63.
-- certbot на .13; cert-sync на .63; обновить whitelist в cert-export.sh (если домен новый ключ — не требуется, cert тот же).
-- Проверка снаружи: `curl -s https://jin.mytolm.ru/api/sync/changes` → JSON 401 (не HTML joplin).
-
-## 3. Бэкапы Litestream (.63 → S3 big-nas 192.168.1.64)
-- sidecar-контейнер litestream c `replica` на minio/s3, путь `/data/pn.sqlite3`.
-- Проверка восстановления на тестовой копии (документировать команду `litestream restore`).
-
-## 4. Миграция из joplin
-- Экспорт joplin: jex (sqlite) или ENEX по всем ноутбу.
-- Импорт в PersonalNotes: `pn import --fmt enex --path <файл>` (клиент с PAT write) — либо `--fmt md` из md-экспорта.
-- После сверки счётчиков: остановить joplin-контейнер (.63), оставить выключенным на неделю.
-
-## 5. PAT для устройств/агентов
-- Логин клиента → создать PAT в админке/через `/api/pat` с нужными scope.
-- MCP на ноутбуке: env `PN_URL=https://jin.mytolm.ru PN_PAT=*** PN_PASSWORD=*** PN_MCP_CACHE=%LOCALAPPDATA%\pnmcp\cache.db`.
-
-## 6. Откат
-- Переключить SNI-map обратно на :9445, reload nginx — joplin как был.
-
-## Чек-лист готовности (уже сделано с этой стороны)
-- [x] сервер/клиент/MCP/pwa в main, все тесты зелёные (server 52+, pncore-py 97+, mcp 44+, dart 29, flutter 12+)
-- [x] Dockerfile + compose (порт 127.0.0.1:9446, env-bootstrap owner)
-- [x] deploy/nginx-jin.conf готов
-- [x] ENEX импорт (M3) — см. git log
-- [ ] доступ к .63 (VPN) — от вас
-- [ ] секреты .env — от вас (или я сгенерю и вы сохраните)
+## Исторические заметки
+- Joplin с .63 удалён — миграции нет; ENEX-импорт в `pn` CLI готов для архивных .enex.
+- Откат = убрать SNI-запись jin с edge.
+- Инциденты деплоя (в git): U+2026 внутри имён переменных compose (битая запись агента); uv-cache под non-root; uvicorn не поддерживает --threads.

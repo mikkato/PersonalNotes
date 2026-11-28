@@ -95,7 +95,8 @@ class Session:
                 continue
             self.cache.upsert({"id": iid, "kind": it.kind, "body": it.body,
                                "openMeta": it.open_meta, "version": it.version,
-                               "updatedAt": it.updated_at}, mk)
+                               "updatedAt": it.updated_at,
+                               "publishedSlug": it.published_slug}, mk)
 
     def _apply_cache(self, rep: dict[str, Any]) -> None:
         """Прогон изменённых id из client.items через diff с кэшем по version (§6).
@@ -114,5 +115,6 @@ class Session:
                     payload = {"id": iid, "kind": it.kind, "body": it.body,
                                "openMeta": it.open_meta, "version": it.version,
                                "updatedAt": it.updated_at,
-                               "createdAt": self._created.get(iid)}
+                               "createdAt": self._created.get(iid),
+                               "publishedSlug": it.published_slug}
                     self.cache.upsert(payload, mk)
