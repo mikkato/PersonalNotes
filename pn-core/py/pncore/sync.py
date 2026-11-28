@@ -97,6 +97,7 @@ class LocalItem:
     synced_version: int     # version on server last acknowledged
     updated_at: str
     dirty: bool = False
+    published_slug: str | None = None   # M3: read-only slug PublishedPage
 
 
 @dataclass
@@ -288,6 +289,8 @@ class SyncClient:
         it.synced_version = server["version"]
         it.dirty = False
         it.open_meta = server.get("openMeta", it.open_meta)
+        if "publishedSlug" in server:      # M3: slug живёт только на сервере
+            it.published_slug = server["publishedSlug"]
         self._set_ghost(item_id, it.body, it.open_meta, it.version,
                         server.get("updatedAt", ""))
 
@@ -336,7 +339,8 @@ class SyncClient:
                 elif it is None:
                     it = LocalItem(item_id, s.get("kind", "note"), s["body"],
                                    s.get("openMeta") or {}, s["version"],
-                                   s["version"], s.get("updatedAt", ""))
+                                   s["version"], s.get("updatedAt", ""),
+                                   published_slug=s.get("publishedSlug"))
                     self.items[item_id] = it
                     self._set_ghost(item_id, it.body, it.open_meta, it.version,
                                     s.get("updatedAt", ""))
@@ -346,6 +350,8 @@ class SyncClient:
                     it.body, it.open_meta = s["body"], s.get("openMeta") or {}
                     it.version = it.synced_version = s["version"]
                     it.updated_at = s.get("updatedAt", it.updated_at)
+                    if "publishedSlug" in s:    # M3
+                        it.published_slug = s["publishedSlug"]
                     self._set_ghost(item_id, it.body, it.open_meta, it.version,
                                     s.get("updatedAt", ""))
                     self._dec_cache.pop(item_id, None)

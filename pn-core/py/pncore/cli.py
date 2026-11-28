@@ -82,6 +82,48 @@ def cmd_export_json(args) -> int:
     return 0
 
 
+def _export_client(args) -> SyncClient:
+    """Клиент с живым MK и полной историей (pull перед экспортом).
+    MK выводится из email+пароля (PN_PASSWORD / --password / login-промпт)."""
+    c = _client(args)
+    if c._mk is None:
+        pw = getattr(args, "password", None) or os.environ.get("PN_PASSWORD") \
+            or getpass.getpass("password (для MK): ")
+        from .crypto import mk_from_password
+        c._mk = mk_from_password(c.email, pw)
+    c.pull()
+    return c
+
+
+def cmd_export(args) -> int:
+    from .export import export_user
+    if args.source:                       # items-dir / export.json с диска
+        source = args.source
+    else:
+        source = _export_client(args)
+    files = export_user(source, args.fmt)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    for rel, blob in files.items():
+        f = out / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(blob)
+    print(json.dumps({"fmt": args.fmt, "out": str(out),
+                      "files": len(files)}, ensure_ascii=False))
+    return 0
+
+
+def cmd_import(args) -> int:
+    from .export import import_data
+    c = _client(args)
+    rep = import_data(c, args.path, args.fmt)
+    _client_persist_items(c)
+    print(json.dumps({"fmt": args.fmt, "notes": len(rep["pushed"]),
+                      "folders": len(rep["folders"]),
+                      "ack": rep["ack"]}, ensure_ascii=False))
+    return 0
+
+
 def _client_persist_items(c: SyncClient) -> None:
     st = _load_state()
     exported = {row["id"]: row for row in json.loads(c.export_json())}
@@ -109,6 +151,19 @@ def main(argv=None) -> int:
     s.set_defaults(fn=cmd_status)
     s = sub.add_parser("export-json")
     s.set_defaults(fn=cmd_export_json)
+    s = sub.add_parser("export", help="экспорт: json|md|enex (SPEC §2.1)")
+    s.add_argument("--fmt", choices=("json", "md", "enex"), required=True)
+    s.add_argument("--out", required=True, help="выходная директория")
+    s.add_argument("--source", help="items-dir/export.json вместо live-сервера")
+    s.add_argument("--url")
+    s.add_argument("--password")
+    s.set_defaults(fn=cmd_export)
+    s = sub.add_parser("import", help="импорт: json|md|enex|txt (SPEC §2.1)")
+    s.add_argument("--fmt", choices=("json", "md", "enex", "txt"), required=True)
+    s.add_argument("--path", required=True, help="файл или директория")
+    s.add_argument("--url")
+    s.add_argument("--password")
+    s.set_defaults(fn=cmd_import)
     args = p.parse_args(argv)
     return args.fn(args)
 

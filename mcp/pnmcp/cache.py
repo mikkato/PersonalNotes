@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS items(
   title TEXT, text TEXT,
   tags TEXT,
   folder_id TEXT, deleted INTEGER NOT NULL DEFAULT 0,
-  meta TEXT, created_at TEXT);
+  meta TEXT, created_at TEXT, published_slug TEXT);
 CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(id UNINDEXED, title, text);
 CREATE INDEX IF NOT EXISTS items_folder ON items(folder_id);
 """
@@ -57,6 +57,10 @@ class LocalCache:
         self._conn.executescript(_SCHEMA)
         try:  # миграция для кэшей, созданных до колонки created_at (review MINOR-3)
             self._conn.execute("ALTER TABLE items ADD COLUMN created_at TEXT")
+        except sqlite3.OperationalError:
+            pass
+        try:  # M3: publishedSlug (read-only проекция серверного PublishedPage)
+            self._conn.execute("ALTER TABLE items ADD COLUMN published_slug TEXT")
         except sqlite3.OperationalError:
             pass
         try:
@@ -165,8 +169,8 @@ class LocalCache:
         with self._write():
             self._conn.execute(
                 """INSERT INTO items(id,kind,envelope,open_meta,version,updated_at,
-                     title,text,tags,folder_id,deleted,meta,created_at)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     title,text,tags,folder_id,deleted,meta,created_at,published_slug)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(id) DO UPDATE SET
                      kind=excluded.kind, envelope=excluded.envelope,
                      open_meta=excluded.open_meta, version=excluded.version,
@@ -174,11 +178,13 @@ class LocalCache:
                      text=excluded.text, tags=excluded.tags,
                      folder_id=excluded.folder_id, deleted=excluded.deleted,
                      meta=excluded.meta,
+                     published_slug=excluded.published_slug,
                      created_at=COALESCE(excluded.created_at, items.created_at,
                                          excluded.updated_at)""",
                 (iid, kind, env, json.dumps(om), int(item.get("version", 0)),
                  item.get("updatedAt", ""), title, text, json.dumps(tags),
-                 folder_id, int(deleted), meta_json, item.get("createdAt")))
+                 folder_id, int(deleted), meta_json, item.get("createdAt"),
+                 item.get("publishedSlug")))
             if kind == "note":
                 self.replace_fts_row(iid, title or "", text or "")
 
@@ -218,7 +224,9 @@ class LocalCache:
                 "trashedAt": meta.get("trashedAt"),
                 "version": row["version"],
                 "updatedAt": row["updated_at"],
-                "published": bool(om.get("published", False))}
+                "published": bool(om.get("published", False)),
+                "publishedSlug": row["published_slug"] if "published_slug" in keys
+                else None}
 
     def list_notes(self, limit: int = 50, offset: int = 0,
                    folderId: str | None = None, tag: str | None = None,
@@ -260,6 +268,11 @@ class LocalCache:
                         "deleted": bool(row["deleted"]),
                         "updatedAt": row["updated_at"],
                         "createdAt": row["createdAt"],
+                        "published": bool(json.loads(row["open_meta"] or "{}")
+                                         .get("published", False)),
+                        "publishedSlug": (row["published_slug"]
+                                          if "published_slug" in row.keys()
+                                          else None),
                         "version": row["version"]})
         return out
 
@@ -276,6 +289,13 @@ class LocalCache:
                ORDER BY score LIMIT ?""", (match, limit)).fetchall()
         return [{"id": r["id"], "title": r["title"] or "",
                  "score": -r["score"], "snippet": r["snippet"]} for r in rows]
+
+    def published_slugs(self) -> dict[str, str]:
+        """id -> slug для всех опубликованных заметок (резолв pn://-ссылок)."""
+        rows = self._conn.execute(
+            "SELECT id, published_slug FROM items "
+            "WHERE published_slug IS NOT NULL").fetchall()
+        return {r["id"]: r["published_slug"] for r in rows}
 
     def list_kind(self, kind: str, mk: bytes | None = None) -> list[dict[str, Any]]:
         """tag/folder items: имя из тела-конверта; noteCount — из кэша."""

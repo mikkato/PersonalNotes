@@ -56,11 +56,30 @@ class FakeServer:
         self.requests = 0          # all requests
         self.authed = 0            # authed data-endpoint requests
         self.deny_write = False    # 403-ветка на write-эндпоинтах
+        self.deny_publish = False  # 403-ветка на /publish (эмуляция scope-гейта)
+        self.published: dict[str, dict] = {}   # slug -> {item, html}
+        self.publish_calls: list[dict] = []    # история /publish-запросов
 
     def _log(self, request, authed=False):
         self.requests += 1
         if authed:
             self.authed += 1
+
+    def _item_with_slug(self, iid: str) -> dict:
+        it = self.items[iid]
+        slug = next((s for s, p in self.published.items()
+                     if p["item"] == iid), None)
+        return {**it, "publishedSlug": slug}
+
+    def _publish_state(self, iid: str, published: bool, slug: str | None):
+        """Обновить openMeta.published + version + change (как серверный view)."""
+        cur = self.items[iid]
+        meta = {**(cur.get("openMeta") or {}), "published": published}
+        it = {**cur, "openMeta": meta, "version": cur["version"] + 1,
+              "updatedAt": "2026-01-07T00:00:00.000Z"}
+        self.items[iid] = it
+        self.add_change("upsert", self._item_with_slug(iid))
+        return it
 
     def add_change(self, op, item, created=None):
         self.seq += 1
@@ -122,6 +141,32 @@ class FakeServer:
                 self.items[iid] = it
                 self.add_change("upsert", it)
                 return httpx.Response(200, json=it)
+        if p.startswith("/api/items/") and p.endswith("/publish") \
+                and request.method in ("POST", "DELETE"):
+            iid = p.split("/")[3]
+            if self.deny_publish:
+                return httpx.Response(403, json={"error": "insufficient scope"})
+            if iid not in self.items:
+                return httpx.Response(404, json={"error": "not found"})
+            if request.method == "DELETE":
+                for s in [s for s, pg in self.published.items()
+                          if pg["item"] == iid]:
+                    del self.published[s]
+                self._publish_state(iid, published=False, slug=None)
+                return httpx.Response(200, json={"ok": True})
+            b = json.loads(request.content)
+            slug, html = b["slug"], b["snapshotHtml"]
+            clash = self.published.get(slug)
+            if clash is not None and clash["item"] != iid:
+                return httpx.Response(409, json={"error": "slug taken"})
+            for s in [s for s, pg in self.published.items()
+                      if pg["item"] == iid and s != slug]:
+                del self.published[s]
+            self.published[slug] = {"item": iid, "html": html}
+            self.publish_calls.append({"item": iid, "slug": slug,
+                                       "html": html})
+            self._publish_state(iid, published=True, slug=slug)
+            return httpx.Response(200, json={"url": f"/p/{slug}/"})
         if p == "/api/sync/changes":
             cursor = int(request.url.params.get("cursor", "0"))
             out = [c for c in self.changes if c["seq"] > cursor][:200]

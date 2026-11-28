@@ -4,7 +4,15 @@ services:
     image: pnserver:latest
     restart: unless-stopped
     ports:
-      - "127.0.0.1:9446:8000"
+      - "127.0.0.1:9447:8000"    # nginx-jin.conf слушает 9446 (TLS-terminator) и проксирует сюда
+    healthcheck:
+      test: ["CMD","python","-c","import socket; s=socket.create_connection(('127.0.0.1',8000),3); s.close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
     environment:
       PN_SECRET_KEY: ${PN_SECRET_KEY:?set in .env}
       PN_DB: /data/pn.sqlite3
