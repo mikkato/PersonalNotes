@@ -60,7 +60,7 @@ AUTH_PASSWORD_VALIDATORS = [
 ]
 
 REST_FRAMEWORK = {
-    "DEFAULT_AUTHENTICATION_CLASSES": ["core.auth.JWTAuthentication"],
+    "DEFAULT_AUTHENTICATION_CLASSES": ["core.auth.PATAuthentication", "core.auth.JWTAuthentication"],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "UNAUTHENTICATED_USER": None,
 }
@@ -81,5 +81,7 @@ PN = {
     "REFRESH_GRACE": timedelta(seconds=30),
     "JWT_ALG": "HS256",
 }
+
+REST_FRAMEWORK["EXCEPTION_HANDLER"] = "core.errors.drf_error"
 
 UNFOLD = {"SITE_TITLE": "PersonalNotes admin", "SITE_HEADER": "PersonalNotes"}

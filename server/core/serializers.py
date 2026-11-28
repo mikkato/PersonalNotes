@@ -58,3 +58,10 @@ class PublishIn(serializers.Serializer):
 
 class RevertIn(serializers.Serializer):
     toVersion = serializers.IntegerField(source="to_version", min_value=1)
+
+class PatIn(serializers.Serializer):
+    name = serializers.CharField(max_length=100)
+    scopes = serializers.ListField(child=serializers.ChoiceField(choices=["read", "write", "publish"]),
+                                   allow_empty=False)
+    expiresInDays = serializers.IntegerField(source="expires_in_days", required=False,
+                                             allow_null=True, min_value=1, max_value=3650)

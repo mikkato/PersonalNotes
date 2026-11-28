@@ -9,13 +9,29 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from .models import (User, Invite, DeviceSession, Item, ItemRevision,
                      PublishedPage, Change, write_change)
 from .serializers import (RegisterIn, LoginIn, RefreshIn, ItemIn,
-                     PublishIn, RevertIn)
+                     PublishIn, RevertIn, PatIn)
 from .auth import make_access, make_refresh, JWTAuthentication
 from .ulid import ulid, valid_ulid
 from . import bus
 
 def _err(msg, status=400, **extra):
     return JsonResponse({"error": msg, **extra}, status=status)
+
+def require_scope(request, scope: str):
+    """Return None (ok) or JsonResponse 403. JWT sessions always pass (PAT_MCP_DESIGN §2.2)."""
+    from .models import Pat
+    if not isinstance(request.auth, Pat):
+        return None
+    if scope not in (request.auth.scopes or []):
+        return _err("insufficient scope", 403)
+    return None
+
+def _pat_not_allowed(request):
+    """JWT-only endpoints: PAT sessions get 403 (PAT_MCP_DESIGN §2.3)."""
+    from .models import Pat
+    if isinstance(request.auth, Pat) or request.headers.get("Authorization", "").startswith("Bearer pn_"):
+        return _err("pat not allowed", 403)
+    return None
 
 from rest_framework.exceptions import APIException
 
@@ -105,6 +121,9 @@ def login(request):
 @authentication_classes([])
 @permission_classes([AllowAny])
 def refresh(request):
+    bad = _pat_not_allowed(request)   # PAT-заголовок на refresh-эндпоинте — 403 (§2.3, §7.1 #14)
+    if bad is not None:
+        return bad
     ser = RefreshIn(data=request.data)
     bad = _validate(ser)
     if bad is not None:
@@ -139,7 +158,11 @@ def refresh(request):
     return JsonResponse({"access": make_access(user, sess), "refresh": new_token})
 
 @api_view(["POST"])
+@authentication_classes([JWTAuthentication])   # §9.4: PAT-заголовок здесь — 401 bad token
 def logout(request):
+    bad = _pat_not_allowed(request)
+    if bad is not None:
+        return bad
     request.auth.revoked = True
     request.auth.save(update_fields=["revoked"])
     return JsonResponse({"ok": True})
@@ -157,8 +180,14 @@ def _item_payload(it: Item):
 @api_view(["GET", "POST"])
 def items_collection(request):
     if request.method == "GET":
+        bad = require_scope(request, "read")
+        if bad is not None:
+            return bad
         qs = request.user.items.select_related().prefetch_related("changes").order_by("id")
         return JsonResponse({"items": [_item_payload(i) for i in qs]})
+    bad = require_scope(request, "write")
+    if bad is not None:
+        return bad
     ser = ItemIn(data=request.data)
     bad = _validate(ser)
     if bad is not None:
@@ -180,6 +209,9 @@ def items_collection(request):
 
 @api_view(["PUT"])
 def item_detail(request, item_id):
+    bad = require_scope(request, "write")
+    if bad is not None:
+        return bad
     it = request.user.items.filter(id=item_id).first()
     if it is None:
         return _err("not found", 404)
@@ -213,6 +245,9 @@ def item_detail(request, item_id):
 
 @api_view(["GET"])
 def revisions_list(request, item_id):
+    bad = require_scope(request, "read")
+    if bad is not None:
+        return bad
     it = request.user.items.filter(id=item_id).first()
     if it is None:
         return _err("not found", 404)
@@ -228,6 +263,9 @@ def revisions_list(request, item_id):
 
 @api_view(["GET"])
 def revision_detail(request, item_id, version):
+    bad = require_scope(request, "read")
+    if bad is not None:
+        return bad
     it = request.user.items.filter(id=item_id).first()
     if it is None:
         return _err("not found", 404)
@@ -239,6 +277,9 @@ def revision_detail(request, item_id, version):
 
 @api_view(["POST"])
 def item_revert(request, item_id):
+    bad = require_scope(request, "write")
+    if bad is not None:
+        return bad
     it = request.user.items.filter(id=item_id).first()
     if it is None:
         return _err("not found", 404)
@@ -274,6 +315,9 @@ def item_revert(request, item_id):
 
 @api_view(["POST", "DELETE"])
 def item_publish(request, item_id):
+    bad = require_scope(request, "publish")
+    if bad is not None:
+        return bad
     it = request.user.items.filter(id=item_id).first()
     if it is None:
         return _err("not found", 404)
@@ -324,6 +368,9 @@ def public_page(request, slug):
 
 @api_view(["GET"])
 def changes(request):
+    bad = require_scope(request, "read")
+    if bad is not None:
+        return bad
     try:
         cursor = int(request.query_params.get("cursor", "0"))
     except ValueError:
@@ -377,7 +424,11 @@ def events(request):
 # ---------- devices ----------
 
 @api_view(["GET"])
+@authentication_classes([JWTAuthentication])   # §9.4: PAT-заголовок здесь — 401 bad token
 def devices(request):
+    bad = _pat_not_allowed(request)
+    if bad is not None:
+        return bad
     qs = request.user.devices.order_by("-created_at")
     return JsonResponse({"devices": [{"id": str(s.id), "name": s.name, "platform": s.platform,
                                       "createdAt": s.created_at.isoformat(),
@@ -385,6 +436,58 @@ def devices(request):
                                       "revoked": s.revoked} for s in qs if not s.revoked]})
 
 @api_view(["POST"])
+@authentication_classes([JWTAuthentication])   # §9.4: PAT-заголовок здесь — 401 bad token
 def revoke_device(request, device_id):
+    bad = _pat_not_allowed(request)
+    if bad is not None:
+        return bad
     n = request.user.devices.filter(id=device_id, revoked=False).update(revoked=True)
     return JsonResponse({"ok": bool(n)})
+
+# ---------- PAT management (owner JWT session only, PAT_MCP_DESIGN §3) ----------
+
+def _pat_payload(p) -> dict:
+    return {"id": str(p.id), "name": p.name, "scopes": p.scopes, "prefix": p.prefix,
+            "createdAt": p.created_at.isoformat(),
+            "expiresAt": p.expires_at.isoformat() if p.expires_at else None,
+            "lastUsedAt": p.last_used_at.isoformat() if p.last_used_at else None,
+            "revoked": p.revoked}
+
+@api_view(["GET", "POST"])
+@authentication_classes([JWTAuthentication])
+def pat_collection(request):
+    """GET /api/pat — list; POST /api/pat — create (Django маршрутизирует один URL
+    одним path(), поэтому GET+POST в одном view)."""
+    if request.method == "GET":
+        return _pat_list(request)
+    return _pat_create(request)
+
+def _pat_list(request):
+    from .models import Pat
+    qs = Pat.objects.filter(user=request.user).order_by("-created_at")
+    return JsonResponse({"pats": [_pat_payload(p) for p in qs]})
+
+def _pat_create(request):
+    from datetime import timedelta as _td
+    from .models import Pat
+    ser = PatIn(data=request.data)
+    bad = _validate(ser)
+    if bad is not None:
+        return bad
+    d = ser.validated_data
+    scopes = sorted(set(d["scopes"]))
+    expires_at = (timezone.now() + _td(days=d["expires_in_days"])
+                  if d.get("expires_in_days") else None)
+    pat, plain = Pat.create_for(request.user, d["name"], scopes, expires_at=expires_at)
+    return JsonResponse({"pat": _pat_payload(pat), "token": plain}, status=201)
+
+@api_view(["POST"])
+@authentication_classes([JWTAuthentication])
+def pat_revoke(request, pat_id):
+    from .models import Pat
+    pat = Pat.objects.filter(user=request.user, id=pat_id).first()
+    if pat is None:
+        return _err("not found", 404)
+    pat.revoked = True
+    pat.save(update_fields=["revoked"])
+    return JsonResponse({"ok": True})

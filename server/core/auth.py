@@ -1,3 +1,4 @@
+import re
 import secrets, uuid
 from datetime import timedelta
 import jwt
@@ -19,6 +20,9 @@ def make_refresh() -> str:
     return secrets.token_urlsafe(48)
 
 class JWTAuthentication(BaseAuthentication):
+    def authenticate_header(self, request):
+        return 'Bearer'  # 401 (не 403) на AuthenticationFailed — PAT_MCP_DESIGN §2.2
+
     def authenticate(self, request):
         hdr = request.headers.get("Authorization", "")
         if not hdr.startswith("Bearer "):
@@ -40,3 +44,29 @@ class JWTAuthentication(BaseAuthentication):
         if session.user_id != user.id:
             raise AuthenticationFailed("session mismatch")
         return (user, session)
+
+_PAT_RE = re.compile(r"^pn_[A-Za-z0-9_-]{43}$")
+
+class PATAuthentication(BaseAuthentication):
+    def authenticate_header(self, request):
+        return 'Bearer'  # 401 на bad/revoked token (§2.2)
+
+    def authenticate(self, request):
+        from .models import Pat
+        hdr = request.headers.get("Authorization", "")
+        if not hdr.startswith("Bearer pn_"):
+            return None                                   # not ours — pass on
+        token = hdr[7:]
+        if not _PAT_RE.match(token):                      # ^pn_[A-Za-z0-9_-]{43}$
+            raise AuthenticationFailed("bad token")
+        pat = Pat.objects.select_related("user").filter(token_hash=Pat.h(token)).first()
+        if pat is None:
+            raise AuthenticationFailed("bad token")
+        if not pat.active:
+            raise AuthenticationFailed("token revoked or expired")
+        if not pat.user.is_active:
+            raise AuthenticationFailed("user inactive")
+        now = _now()
+        if pat.last_used_at is None or now - pat.last_used_at > timedelta(seconds=60):
+            Pat.objects.filter(pk=pat.pk).update(last_used_at=now)   # throttle write amplification
+        return (pat.user, pat)                            # request.auth — Pat, NOT DeviceSession

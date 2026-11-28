@@ -50,6 +50,7 @@ class SyncClient:
     password: str | None = None
     access_token: str | None = None
     refresh_token: str | None = None
+    pat: str | None = None           # PAT mode (PAT_MCP_DESIGN §4.1): no sessions, no login
     device_name: str = "pncore-py"
     items: dict[str, LocalItem] = field(default_factory=dict)
     ghosts: dict[str, tuple[str, dict, int]] = field(default_factory=dict)
@@ -73,11 +74,16 @@ class SyncClient:
 
     def _headers(self) -> dict[str, str]:
         h = {}
-        if self.access_token:
-            h["Authorization"] = f"Bearer {self.access_token}"
+        tok = self.access_token or self.pat
+        if tok:
+            h["Authorization"] = f"Bearer {tok}"
         return h
 
     def login(self) -> None:
+        if self.pat:                 # PAT: no sessions, no login needed
+            return
+        if not self.password:
+            raise RuntimeError("login requires password or pat")
         r = self._http.post("/api/auth/login", json={
             "email": self.email, "password": self.password,
             "device_name": self.device_name})
