@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pncore/pncore.dart' as core;
@@ -157,70 +158,168 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     final conflict = row != null &&
         (row.text.contains('<<<<<<< PersonalNotes local') ||
             row.meta['conflict'] != null);
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(row != null && row.title.isNotEmpty ? row.title : 'untitled'),
-        actions: [
-          IconButton(
-            key: const Key('preview-toggle'),
-            icon: Icon(_preview ? Icons.edit : Icons.visibility_outlined),
-            onPressed: () => setState(() => _preview = !_preview),
-          ),
-          IconButton(
-            icon: const Icon(Icons.history),
-            onPressed: () => Navigator.of(context).push(MaterialPageRoute(
-                builder: (_) => HistoryScreen(noteId: widget.noteId))),
-          ),
-          IconButton(
-            icon: const Icon(Icons.save_outlined),
-            onPressed: () {
-              _debounce?.cancel();
-              _save();
-            },
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          ConflictBanner(hasConflict: conflict),
-          Expanded(
-            child: _preview
-                ? SingleChildScrollView(
-                    padding: const EdgeInsets.all(16),
-                    child: MarkdownBody(data: _ctl.text),
-                  )
-                : CodeEditor(
-                    controller: _ctl,
-                    onChanged: (_) => _onChanged(''),
-                    readOnly: false,
-                    wordWrap: false,
-                    indicatorBuilder: (context, editingController,
-                            chunkController, notifier) =>
-                        Row(children: [
-                      DefaultCodeLineNumber(
-                        controller: editingController,
-                        notifier: notifier,
-                      ),
-                      DefaultCodeChunkIndicator(
-                          width: 20,
-                          controller: chunkController,
-                          notifier: notifier),
-                    ]),
-                    style: CodeEditorStyle(
-                      fontSize: 15,
-                      fontFamily: 'monospace',
-                      codeTheme: CodeHighlightTheme(
-                        languages: {
-                          'markdown':
-                              CodeHighlightThemeMode(mode: langMarkdown)
-                        },
-                        theme: atomOneLightTheme,
+    // brief §2.5: back in editor = save + pop immediately (local persist is
+    // instant, outbox push rides in background — never block on «сохраняем»).
+    return PopScope(
+      canPop: true,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) {
+          _debounce?.cancel();
+          _flushSynced();
+        }
+      },
+      child: Scaffold(
+        // brief §2.6: default true — editor stretches when IME opens
+        resizeToAvoidBottomInset: true,
+        restorationId: 'editor/${widget.noteId}', // draft restore id (§5.3)
+        appBar: AppBar(
+          title: Text(row != null && row.title.isNotEmpty
+              ? row.title
+              : 'Без названия'),
+          actions: [
+            IconButton(
+              key: const Key('preview-toggle'),
+              tooltip: 'Предпросмотр',
+              icon: Icon(_preview ? Icons.edit : Icons.visibility_outlined),
+              onPressed: () => setState(() => _preview = !_preview),
+            ),
+            IconButton(
+              tooltip: 'История',
+              icon: const Icon(Icons.history),
+              onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => HistoryScreen(noteId: widget.noteId))),
+            ),
+            IconButton(
+              tooltip: 'Сохранить',
+              icon: const Icon(Icons.save_outlined),
+              onPressed: () {
+                _debounce?.cancel();
+                _save();
+              },
+            ),
+          ],
+        ),
+        body: Column(
+          children: [
+            ConflictBanner(hasConflict: conflict),
+            Expanded(
+              child: _preview
+                  ? SingleChildScrollView(
+                      restorationId: 'editorPreview/${widget.noteId}',
+                      padding: const EdgeInsets.all(16),
+                      child: MarkdownBody(data: _ctl.text),
+                    )
+                  : CodeEditor(
+                      controller: _ctl,
+                      onChanged: (_) => _onChanged(''),
+                      readOnly: false,
+                      wordWrap: false,
+                      indicatorBuilder: (context, editingController,
+                              chunkController, notifier) =>
+                          Row(children: [
+                        DefaultCodeLineNumber(
+                          controller: editingController,
+                          notifier: notifier,
+                        ),
+                        DefaultCodeChunkIndicator(
+                            width: 20,
+                            controller: chunkController,
+                            notifier: notifier),
+                      ]),
+                      style: CodeEditorStyle(
+                        fontSize: 15,
+                        fontFamily: 'monospace',
+                        codeTheme: CodeHighlightTheme(
+                          languages: {
+                            'markdown':
+                                CodeHighlightThemeMode(mode: langMarkdown)
+                          },
+                          theme: atomOneLightTheme,
+                        ),
                       ),
                     ),
-                  ),
-          ),
-        ],
+            ),
+            // brief §2.6 FROZEN: markdown toolbar rides above the IME via
+            // AnimatedPadding(viewInsets.bottom), 48dp row of 40dp icons.
+            _MarkdownToolbar(
+              onWrap: (mark) => _applyMark(mark),
+              onList: () => _insertPrefix('- '),
+              onCheck: () => _insertPrefix('- [ ] '),
+            ),
+          ],
+        ),
       ),
+    );
+  }
+
+  /// B/I-style wrap of selection (or insert markers at caret) in re_editor.
+  void _applyMark(String mark) {
+    final sel = _ctl.selectedText;
+    _ctl.replaceSelection('$mark$sel$mark');
+    _onChanged('');
+  }
+
+  void _insertPrefix(String prefix) {
+    _ctl.replaceSelection('\n$prefix');
+    _onChanged('');
+  }
+}
+
+/// Horizontal markdown toolbar pinned above the keyboard (brief §2.6):
+/// AnimatedPadding on MediaQuery.viewInsets.bottom, 150ms, 48dp row.
+class _MarkdownToolbar extends StatelessWidget {
+  final void Function(String mark) onWrap;
+  final VoidCallback onList;
+  final VoidCallback onCheck;
+  const _MarkdownToolbar({
+    required this.onWrap,
+    required this.onList,
+    required this.onCheck,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 150),
+      curve: Curves.easeOut,
+      color: cs.surfaceContainerHigh,
+      child: Padding(
+        // brief §2.7: custom bottom elements eat viewPadding too (nav bar)
+        padding: EdgeInsets.only(
+            bottom: MediaQuery.viewInsetsOf(context).bottom +
+                MediaQuery.viewPaddingOf(context).bottom),
+        child: SizedBox(
+          height: 48,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Row(
+              children: [
+                _btn(Icons.format_bold, 'Жирный', () => onWrap('**'), cs),
+                _btn(Icons.format_italic, 'Курсив', () => onWrap('*'), cs),
+                _btn(Icons.title, 'Заголовок', () => onWrap('# '), cs),
+                _btn(Icons.code, 'Код', () => onWrap('`'), cs),
+                _btn(Icons.link, 'Ссылка', () => onWrap('[]()'), cs),
+                _btn(Icons.format_list_bulleted, 'Список', onList, cs),
+                _btn(Icons.checklist, 'Чек-лист', onCheck, cs),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _btn(IconData icon, String tip, VoidCallback onTap, ColorScheme cs) {
+    return IconButton(
+      icon: Icon(icon, size: 24, color: cs.onSurfaceVariant),
+      tooltip: tip,
+      // 48dp hit target (M3 §4.1); IconButton M3 default
+      onPressed: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
     );
   }
 }

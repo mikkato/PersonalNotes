@@ -6,6 +6,7 @@ import 'package:workmanager/workmanager.dart';
 import 'db/database.dart';
 import 'state/providers.dart';
 import 'sync/orchestrator.dart';
+import 'theme/app_theme.dart';
 import 'ui/screens/login_screen.dart';
 import 'ui/screens/unlock_screen.dart';
 import 'ui/shell.dart';
@@ -62,24 +63,14 @@ class PersonalNotesApp extends ConsumerWidget {
         GlobalCupertinoLocalizations.delegate,
       ],
       themeMode: themeMode,
-      theme: ThemeData(colorSchemeSeed: const Color(0xFF6750A4)),
-      darkTheme: _darkOrAmoled(ref.watch(settingsProvider).theme == 'amoled'),
+      restorationScopeId: 'pn',
+      // M3 ThemeSeed 0xFF2F6FED — token table in lib/theme/app_theme.dart
+      // (docs/UI_ANDROID_BEST_PRACTICES.md §1.4, FROZEN).
+      theme: AppTheme.light(),
+      darkTheme: ref.watch(settingsProvider).theme == 'amoled'
+          ? AppTheme.amoled()
+          : AppTheme.dark(),
       home: const RootGate(key: Key('root-gate')),
-    );
-  }
-
-  static ThemeData _darkOrAmoled(bool amoled) {
-    final base = ThemeData(
-      brightness: Brightness.dark,
-      colorSchemeSeed: const Color(0xFF6750A4),
-    );
-    if (!amoled) return base;
-    final scheme = base.colorScheme;
-    return base.copyWith(
-      colorScheme: scheme.copyWith(
-        surface: const Color(0xFF000000),
-        surfaceContainerHighest: const Color(0xFF0A0A0A),
-      ),
     );
   }
 }

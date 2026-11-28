@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 .venv/
 data/
+!pn-core/py/pncore/tests/data/
 staticfiles/
 *.sqlite3*
 keystore/

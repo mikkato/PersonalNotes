@@ -1,0 +1,94 @@
+import 'package:flutter/material.dart';
+
+/// M3 theme per docs/UI_ANDROID_BEST_PRACTICES.md §1.4 token table (FROZEN).
+/// Single seed 0xFF2F6FED; AMOLED = dark scheme with surface roles replaced by
+/// near-black containers, elevation shadows off (lightness carries elevation).
+abstract final class AppTheme {
+  static const Color seed = Color(0xFF2F6FED); // = --accent, ThemeSeed FROZEN
+
+  // §1.4 light/dark/AMOLED values
+  static const _canvasLight = Color(0xFFF7F7F5);
+  static const _canvasDark = Color(0xFF17171A);
+  static const _canvasAmoled = Color(0xFF000000);
+
+  static ThemeData light() {
+    final scheme =
+        ColorScheme.fromSeed(seedColor: seed).copyWith(
+      primary: const Color(0xFF2F6FED),
+      error: const Color(0xFFD64545),
+      onSurface: const Color(0xFF1C1C1E),
+      onSurfaceVariant: const Color(0xFF8E8E93),
+      outlineVariant: const Color(0xFFE2E2DF),
+      surfaceContainerLow: const Color(0xFFFFFFFF),
+      surfaceContainerHigh: const Color(0xFFFFFFFF),
+    );
+    return ThemeData(
+      useMaterial3: true,
+      colorScheme: scheme,
+      scaffoldBackgroundColor: _canvasLight,
+    );
+  }
+
+  static ThemeData dark() {
+    final scheme =
+        ColorScheme.fromSeed(seedColor: seed, brightness: Brightness.dark)
+            .copyWith(
+      primary: const Color(0xFF5B8DEF),
+      error: const Color(0xFFE06C6C),
+      onSurface: const Color(0xFFE6E6E9), // text cap — never #FFFFFF
+      onSurfaceVariant: const Color(0xFF71717A),
+      outlineVariant: const Color(0xFF2E2E34),
+      surfaceContainerLow: const Color(0xFF1E1E22),
+      surfaceContainerHigh: const Color(0xFF26262B),
+    );
+    return ThemeData(
+      useMaterial3: true,
+      colorScheme: scheme,
+      scaffoldBackgroundColor: _canvasDark,
+    );
+  }
+
+  /// AMOLED: #000 canvas, containers step up in lightness, no tint/shadows
+  /// (surfaceTintColor transparent, card elevation 0) — brief §1.4/§6.7.
+  static ThemeData amoled() {
+    final scheme = dark().colorScheme.copyWith(
+      onSurface: const Color(0xFFDEDEE2),
+      onSurfaceVariant: const Color(0xFF6B6B73),
+      outlineVariant: const Color(0xFF212126),
+      surfaceContainerLow: const Color(0xFF0C0C0E),
+      surfaceContainerHigh: const Color(0xFF161619),
+      surface: const Color(0xFF000000),
+      surfaceContainer: const Color(0xFF000000),
+      surfaceContainerHighest: const Color(0xFF161619),
+    );
+    return ThemeData(
+      useMaterial3: true,
+      colorScheme: scheme,
+      scaffoldBackgroundColor: _canvasAmoled,
+      // elevation must read as lightness, not drop-shadows/tint on OLED
+      appBarTheme: AppBarTheme(
+        backgroundColor: const Color(0xFF0C0C0E),
+        surfaceTintColor: Colors.transparent,
+        scrolledUnderElevation: 0,
+      ),
+      cardTheme: const CardThemeData(
+        elevation: 0,
+        surfaceTintColor: Colors.transparent,
+        shadowColor: Colors.transparent,
+      ),
+      dialogTheme: const DialogThemeData(
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        backgroundColor: Color(0xFF0C0C0E),
+      ),
+      bottomSheetTheme: const BottomSheetThemeData(
+        surfaceTintColor: Colors.transparent,
+        backgroundColor: Color(0xFF0C0C0E),
+      ),
+      snackBarTheme: const SnackBarThemeData(
+        backgroundColor: Color(0xFF161619),
+        actionTextColor: Color(0xFF5B8DEF),
+      ),
+    );
+  }
+}

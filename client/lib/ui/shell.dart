@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../state/providers.dart';
@@ -73,8 +74,13 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
         floatingActionButton: _rail == 0
             ? FloatingActionButton(
                 key: const Key('new-note'),
-                onPressed: () => _createNote(wide),
-                child: const Icon(Icons.add))
+                // brief §3: standard FAB Icons.edit_note, radius 16 (M3 def)
+                tooltip: 'Новая заметка',
+                onPressed: () {
+                  HapticFeedback.selectionClick();
+                  _createNote(wide);
+                },
+                child: const Icon(Icons.edit_note))
             : null,
       );
     }
