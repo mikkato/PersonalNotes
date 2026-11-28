@@ -47,7 +47,9 @@ Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
 DATABASES = {"default": {
     "ENGINE": "django.db.backends.sqlite3",
     "NAME": DB_PATH,
-    "OPTIONS": {"timeout": 10},
+    # A4/B2 (PERF_RELIABILITY): BEGIN IMMEDIATE — writer берёт WAL-write-lock сразу,
+    # без deferred→write upgrade (источник SQLITE_BUSY→500 при гонке PUT).
+    "OPTIONS": {"timeout": 10, "transaction_mode": "IMMEDIATE"},
 }}
 
 AUTH_USER_MODEL = "core.User"

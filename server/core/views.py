@@ -1,13 +1,15 @@
-import asyncio, base64, json
+import asyncio, base64, functools, json, time
 from datetime import timedelta
 from django.conf import settings
-from django.db import transaction
+from django.db import OperationalError, transaction
+from django.db.models import Max
+from django.db.models.functions import Mod
 from django.http import JsonResponse, HttpResponse, StreamingHttpResponse
 from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes, authentication_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from .models import (User, Invite, DeviceSession, Item, ItemRevision,
-                     PublishedPage, Change, write_change)
+                     PublishedPage, Change, RefreshTokenHistory, write_change)
 from .serializers import (RegisterIn, LoginIn, RefreshIn, ItemIn,
                      PublishIn, RevertIn, PatIn)
 from .auth import make_access, make_refresh, JWTAuthentication
@@ -16,6 +18,41 @@ from . import bus
 
 def _err(msg, status=400, **extra):
     return JsonResponse({"error": msg, **extra}, status=status)
+
+def _int_param(request, name, default, lo=None, hi=None):
+    """B8 (PERF_RELIABILITY): ?limit=abc -> 400 вместо 500 (ValueError наружу)."""
+    raw = request.query_params.get(name, default)
+    try:
+        v = int(raw)
+    except (TypeError, ValueError):
+        return None, _err(f"{name} must be an int")
+    if lo is not None and v < lo:
+        v = lo
+    if hi is not None and v > hi:
+        v = hi
+    return v, None
+
+def retry_on_locked(fn):
+    """A4/B2 (PERF_RELIABILITY): belt-and-braces retry на гонку WAL-writer'ов.
+
+    transaction_mode=IMMEDIATE + busy_timeout=10000 закрывают гонку PUT;
+    этот декоратор страхует остаточные 'database is locked' (например, от
+    внешнего sqlite-клиента) — повтор до 4 раз с нарастающей паузой.
+    Повторяется ВЕСЬ view: к моменту выхода из transaction.atomic()
+    транзакция уже откачена, повтор безопасен."""
+    @functools.wraps(fn)   # переносит __dict__ (csrf_exempt, cls) с api_view-обёртки
+    def wrapper(*args, **kw):
+        delay = 0.02
+        for attempt in range(4):
+            try:
+                return fn(*args, **kw)
+            except OperationalError as e:
+                msg = str(e).lower()
+                if ("locked" not in msg and "busy" not in msg) or attempt == 3:
+                    raise
+                time.sleep(delay)
+                delay *= 2
+    return wrapper
 
 def require_scope(request, scope: str):
     """Return None (ok) or JsonResponse 403. JWT sessions always pass (PAT_MCP_DESIGN §2.2)."""
@@ -54,15 +91,15 @@ RETENTION_ALL_MAX = 100  # PROTOCOL §4: keep every revision <=100
 
 def _store_revision(it: Item):
     """Save the FINAL state of the item's current version as a revision, then apply
-    the lazy retention cap: all versions <=100; older — only multiples of 10 + latest."""
+    the lazy retention cap: all versions <=100; older — only multiples of 10 + latest.
+    A3 (PERF_RELIABILITY): the drop-set is computed in SQL (one DELETE), not pulled
+    into Python."""
     ItemRevision.objects.get_or_create(
         item=it, version=it.version,
         defaults={"body": bytes(it.cipher_body), "open_meta": it.open_meta})
-    drop = [v for v in ItemRevision.objects.filter(item=it, version__gt=RETENTION_ALL_MAX)
-            .exclude(version=it.version).values_list("version", flat=True)
-            if v % 10 != 0]
-    if drop:
-        ItemRevision.objects.filter(item=it, version__in=drop).delete()
+    (ItemRevision.objects.filter(item=it, version__gt=RETENTION_ALL_MAX)
+     .exclude(version=it.version)
+     .annotate(_m=Mod("version", 10)).exclude(_m=0).delete())
 
 def _issue_session(user, device_name, platform):
     token = make_refresh()
@@ -120,6 +157,7 @@ def login(request):
 @api_view(["POST"])
 @authentication_classes([])
 @permission_classes([AllowAny])
+@retry_on_locked
 def refresh(request):
     bad = _pat_not_allowed(request)   # PAT-заголовок на refresh-эндпоинте — 403 (§2.3, §7.1 #14)
     if bad is not None:
@@ -130,30 +168,51 @@ def refresh(request):
         return bad
     token = ser.validated_data["refresh"]
     h = DeviceSession.h(token)
-    sess = DeviceSession.objects.filter(current_hash=h).first()
     reused = False
-    if sess is None:
-        sess = DeviceSession.filter = None
-        sess = DeviceSession.objects.filter(previous_hash=h).first()
-        if sess is None:
-            return _err("unknown refresh", 401)
-        if sess.previous_valid_until and sess.previous_valid_until < timezone.now():
-            # reuse outside grace window -> kill family (RFC 9700)
-            DeviceSession.objects.filter(family_id=sess.family_id, revoked=False).update(revoked=True)
-            return _err("refresh reuse detected", 401)
-        reused = True
-    if sess.revoked:
-        return _err("revoked", 401)
-    if reused:
-        # old token presented again inside the grace window: give access,
-        # do not rotate (the legit new refresh lives with the other caller).
-        return JsonResponse({"access": make_access(sess.user, sess), "refresh": None})
-    new_token = make_refresh()
+    # B6 (PERF_RELIABILITY): весь lookup+ротация — в одном transaction.atomic().
+    # transaction_mode=IMMEDIATE сериализует писателей SQLite (single-flight на
+    # семье), а условный UPDATE ... WHERE current_hash=<old> не даёт двойной
+    # ротации записать два refresh-токена.
     with transaction.atomic():
-        sess.previous_hash = sess.current_hash
-        sess.previous_valid_until = timezone.now() + settings.PN["REFRESH_GRACE"]
-        sess.current_hash = DeviceSession.h(new_token)
-        sess.save(update_fields=["previous_hash", "previous_valid_until", "current_hash", "last_used_at"])
+        sess = DeviceSession.objects.filter(current_hash=h).first()
+        if sess is None:
+            sess = DeviceSession.objects.filter(previous_hash=h).first()
+            if sess is None:
+                # B6: replay токента СТАРШЕ previous_hash — полный reuse-detect
+                # (RFC 9700): хрон ротаций хранит все вытесненные хэши семьи.
+                hist = RefreshTokenHistory.objects.filter(token_hash=h).first()
+                if hist is not None:
+                    (DeviceSession.objects
+                     .filter(family_id=hist.family_id, revoked=False)
+                     .update(revoked=True))
+                    return _err("refresh reuse detected", 401)
+                return _err("unknown refresh", 401)
+            if sess.previous_valid_until and sess.previous_valid_until < timezone.now():
+                # reuse outside grace window -> kill family (RFC 9700)
+                (DeviceSession.objects
+                 .filter(family_id=sess.family_id, revoked=False)
+                 .update(revoked=True))
+                return _err("refresh reuse detected", 401)
+            reused = True
+        if sess.revoked:
+            return _err("revoked", 401)
+        if reused:
+            # old token presented again inside the grace window: give access,
+            # do not rotate (the legit new refresh lives with the other caller).
+            return JsonResponse({"access": make_access(sess.user, sess), "refresh": None})
+        new_token = make_refresh()
+        n = (DeviceSession.objects.filter(pk=sess.pk, current_hash=h)
+             .update(previous_hash=sess.current_hash,
+                     previous_valid_until=timezone.now() + settings.PN["REFRESH_GRACE"],
+                     current_hash=DeviceSession.h(new_token),
+                     last_used_at=timezone.now()))
+        if n == 0:
+            # проиграли гонку ротации (семья уже повёрнута под IMMEDIATE-локом):
+            # не выдаём второй refresh — access-only, как в grace-ветке.
+            sess.refresh_from_db()
+            return JsonResponse({"access": make_access(sess.user, sess), "refresh": None})
+        # B6: вытесненный хрон семьи — в историю; любой его будущий replay = kill.
+        RefreshTokenHistory.objects.create(family_id=sess.family_id, token_hash=h)
     user = sess.user
     return JsonResponse({"access": make_access(user, sess), "refresh": new_token})
 
@@ -169,13 +228,20 @@ def logout(request):
 
 # ---------- sync ----------
 
-def _item_payload(it: Item):
+def _item_payload(it: Item, seq=None):
+    """A1 (PERF_RELIABILITY): seq передаётся из контекста (Change.seq / annotate) —
+    больше никакого `it.changes.order_by('-seq').first()` на каждую строку (N+1)."""
     body_b64 = base64.b64encode(bytes(it.cipher_body)).decode("ascii")
     return {"id": it.id, "kind": it.kind, "openMeta": it.open_meta,
             "body": body_b64,
-            "version": it.version, "seq": it.changes.order_by("-seq").values_list("seq", flat=True).first(),
+            "version": it.version, "seq": seq,
             "deleted": it.deleted,
             "createdAt": it.created_at.isoformat(), "updatedAt": it.updated_at.isoformat()}
+
+def _conflict_payload(it: Item):
+    """409-ветка (редкая): seq берём одним запросом — это не горячий путь."""
+    seq = it.changes.order_by("-seq").values_list("seq", flat=True).first()
+    return _item_payload(it, seq)
 
 @api_view(["GET", "POST"])
 def items_collection(request):
@@ -183,8 +249,12 @@ def items_collection(request):
         bad = require_scope(request, "read")
         if bad is not None:
             return bad
-        qs = request.user.items.select_related().prefetch_related("changes").order_by("id")
-        return JsonResponse({"items": [_item_payload(i) for i in qs]})
+        # A2: пустой select_related()/prefetch_related('changes') — no-op при N+1
+        # внутри _item_payload; одним annotate(Max) закрываем seq для всех строк.
+        qs = (request.user.items
+              .annotate(max_seq=Max("changes__seq"))
+              .order_by("id"))
+        return JsonResponse({"items": [_item_payload(i, i.max_seq) for i in qs]})
     bad = require_scope(request, "write")
     if bad is not None:
         return bad
@@ -202,12 +272,14 @@ def items_collection(request):
         it = Item.objects.create(id=item_id, user=request.user, kind=d["kind"],
                                  open_meta=d.get("open_meta") or {},
                                  cipher_body=base64.b64decode(d["body"]))
-        write_change(it)
+        ch = write_change(it)
         _store_revision(it)
-    bus.publish(request.user.id, it.user.changes.order_by("-seq").values_list("seq", flat=True).first())
-    return JsonResponse(_item_payload(it), status=201)
+    # A3: seq уже в вернувшемся Change — не переспрашиваем БД ради bus.publish.
+    bus.publish(request.user.id, ch.seq)
+    return JsonResponse(_item_payload(it, ch.seq), status=201)
 
 @api_view(["PUT"])
+@retry_on_locked
 def item_detail(request, item_id):
     bad = require_scope(request, "write")
     if bad is not None:
@@ -227,21 +299,21 @@ def item_detail(request, item_id):
         except ValueError:
             return _err("If-Match must be an int")
         if base != it.version:
-            return _err("conflict", 409, server=_item_payload(it))
+            return _err("conflict", 409, server=_conflict_payload(it))
     with transaction.atomic():
         it.refresh_from_db()
         if if_match is not None and int(if_match) != it.version:
-            return _err("conflict", 409, server=_item_payload(it))
+            return _err("conflict", 409, server=_conflict_payload(it))
         if "open_meta" in d and d["open_meta"] is not None:
             it.open_meta = d["open_meta"]
         it.cipher_body = base64.b64decode(d["body"])
         it.deleted = bool((d.get("open_meta") or {}).get("deleted", it.deleted))
         it.version += 1
         it.save()
-        write_change(it)
+        ch = write_change(it)
         _store_revision(it)
-    bus.publish(request.user.id, it.changes.order_by("-seq").values_list("seq", flat=True).first())
-    return JsonResponse(_item_payload(it))
+    bus.publish(request.user.id, ch.seq)
+    return JsonResponse(_item_payload(it, ch.seq))
 
 @api_view(["GET"])
 def revisions_list(request, item_id):
@@ -251,11 +323,11 @@ def revisions_list(request, item_id):
     it = request.user.items.filter(id=item_id).first()
     if it is None:
         return _err("not found", 404)
-    try:
-        limit = min(int(request.query_params.get("limit", "50")), 200)
-        offset = max(int(request.query_params.get("offset", "0")), 0)
-    except ValueError:
-        return _err("limit/offset must be ints")
+    limit, bad = _int_param(request, "limit", 50, lo=1, hi=200)
+    if bad is None:
+        offset, bad = _int_param(request, "offset", 0, lo=0)
+    if bad is not None:
+        return bad
     qs = it.revisions.order_by("-version")[offset:offset + limit]
     return JsonResponse({"revisions": [
         {"version": r.version, "createdAt": r.created_at.isoformat(),
@@ -298,20 +370,20 @@ def item_revert(request, item_id):
         except ValueError:
             return _err("If-Match must be an int")
         if base != it.version:
-            return _err("conflict", 409, server=_item_payload(it))
+            return _err("conflict", 409, server=_conflict_payload(it))
     with transaction.atomic():
         it.refresh_from_db()
         if if_match is not None and int(if_match) != it.version:
-            return _err("conflict", 409, server=_item_payload(it))
+            return _err("conflict", 409, server=_conflict_payload(it))
         it.cipher_body = bytes(rev.body)
         it.open_meta = rev.open_meta or {}
         it.deleted = bool(it.open_meta.get("deleted", it.deleted))
         it.version += 1
         it.save()
-        write_change(it)
+        ch = write_change(it)
         _store_revision(it)
-    bus.publish(request.user.id, it.changes.order_by("-seq").values_list("seq", flat=True).first())
-    return JsonResponse(_item_payload(it))
+    bus.publish(request.user.id, ch.seq)
+    return JsonResponse(_item_payload(it, ch.seq))
 
 @api_view(["POST", "DELETE"])
 def item_publish(request, item_id):
@@ -329,9 +401,9 @@ def item_publish(request, item_id):
             it.open_meta = meta
             it.version += 1
             it.save(update_fields=["open_meta", "version", "updated_at"])
-            write_change(it)
+            ch = write_change(it)
             _store_revision(it)
-        bus.publish(request.user.id, it.changes.order_by("-seq").values_list("seq", flat=True).first())
+        bus.publish(request.user.id, ch.seq)
         return JsonResponse({"ok": True})
     ser = PublishIn(data=request.data)
     bad = _validate(ser)
@@ -352,9 +424,9 @@ def item_publish(request, item_id):
         it.open_meta = meta
         it.version += 1
         it.save(update_fields=["open_meta", "version", "updated_at"])
-        write_change(it)
+        ch = write_change(it)
         _store_revision(it)
-    bus.publish(request.user.id, it.changes.order_by("-seq").values_list("seq", flat=True).first())
+    bus.publish(request.user.id, ch.seq)
     return JsonResponse({"url": f"/p/{slug}/"})
 
 @api_view(["GET"])
@@ -371,14 +443,25 @@ def changes(request):
     bad = require_scope(request, "read")
     if bad is not None:
         return bad
-    try:
-        cursor = int(request.query_params.get("cursor", "0"))
-    except ValueError:
-        return _err("cursor must be int")
-    limit = min(int(request.query_params.get("limit", "200")), 1000)
+    cursor, bad = _int_param(request, "cursor", 0, lo=0)
+    if bad is None:
+        # B8: ?limit=abc -> 400 (было 500 из незащищённого int()).
+        limit, bad = _int_param(request, "limit", "200", lo=1, hi=1000)
+    if bad is not None:
+        return bad
+    # A1: select_related('item') остаётся (1 JOIN на строку), но seq берётся
+    # прямо из Change — без per-row запроса в _item_payload (203 query -> 2).
+    # B5: tombstone-строки (item=NULL, hard-delete) отдаются как {id, без тела}.
     qs = (Change.objects.filter(user=request.user, seq__gt=cursor)
           .select_related("item").order_by("seq")[:limit])
-    out = [{"op": c.op, "seq": c.seq, "item": _item_payload(c.item)} for c in qs]
+    out = []
+    for c in qs:
+        if c.item is None:
+            out.append({"op": c.op, "seq": c.seq,
+                        "item": {"id": c.item_id_snapshot, "deleted": True}})
+        else:
+            out.append({"op": c.op, "seq": c.seq,
+                        "item": _item_payload(c.item, c.seq)})
     next_cursor = out[-1]["seq"] if out else cursor
     return JsonResponse({"changes": out, "nextCursor": next_cursor})
 
