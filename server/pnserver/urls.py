@@ -1,0 +1,17 @@
+from django.contrib import admin
+from django.urls import path
+import core.views as v
+
+urlpatterns = [
+    path("admin/", admin.site.urls),
+    path("api/auth/register", v.register),
+    path("api/auth/login", v.login),
+    path("api/auth/refresh", v.refresh),
+    path("api/auth/logout", v.logout),
+    path("api/items", v.items_collection),
+    path("api/items/<str:item_id>", v.item_detail),
+    path("api/sync/changes", v.changes),
+    path("api/events", v.events),
+    path("api/devices", v.devices),
+    path("api/devices/<uuid:device_id>/revoke", v.revoke_device),
+]
