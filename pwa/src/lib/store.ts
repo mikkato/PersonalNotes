@@ -38,6 +38,8 @@ export interface PersistedState {
   items: SyncItem[];
   ghosts: [string, Ghost][];
   cursor: number;
+  /** GAP-5: per-note decrypt failures survive reload; optional for back-compat. */
+  failedDecrypts?: string[];
 }
 
 export interface KVStore {
@@ -81,6 +83,8 @@ export class SyncStore {
       this.items = new Map(s.items.map((i) => [i.id, i]));
       this.ghosts = new Map(s.ghosts);
       this.cursor = s.cursor;
+      // v:1 snapshots written before GAP-5 lack the field — treat as empty.
+      this.failedDecrypts = new Set(s.failedDecrypts ?? []);
     } catch {
       /* corrupt snapshot: start clean rather than crash the app */
     }
@@ -92,6 +96,7 @@ export class SyncStore {
       items: [...this.items.values()],
       ghosts: [...this.ghosts.entries()],
       cursor: this.cursor,
+      failedDecrypts: [...this.failedDecrypts],
     };
     this.kv.setItem(STATE_KEY, JSON.stringify(s));
   }

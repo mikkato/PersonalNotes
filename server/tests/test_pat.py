@@ -258,7 +258,8 @@ def test_pat_read_cannot_revert(client, jwt):
     r = c.post(f"/api/items/{it['id']}/revert", {"toVersion": 1},
                content_type="application/json", **pat_http(tok_r))
     assert r.status_code == 403 and r.json()["error"] == "insufficient scope"
-    # write-PAT revert проходит
+    # write-PAT revert проходит (If-Match обязателен: mutate-операции, 428)
     r = c.post(f"/api/items/{it['id']}/revert", {"toVersion": 1},
-               content_type="application/json", **pat_http(tok_w))
+               content_type="application/json", HTTP_IF_MATCH="2",
+               **pat_http(tok_w))
     assert r.status_code == 200 and r.json()["version"] == 3

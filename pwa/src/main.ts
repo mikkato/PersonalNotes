@@ -15,7 +15,7 @@ import { mountTagChips } from './components/TagChips';
 import { mountNoteEditor } from './components/NoteEditorPlaceholder';
 import { mountStatusBar } from './components/StatusBar';
 import { mountEl } from './lib/dom';
-import { createSession } from './lib/session';
+import { createSession, createSyncRetry } from './lib/session';
 import { mountLoginPanel } from './components/LoginPanel';
 
 // theme before first paint of panes
@@ -39,6 +39,13 @@ const session = createSession({ baseUrl: '' }, {
   onStatus: (s) => status.update(s),
   onError: (e) => console.warn('[pn] sync error', e),
 });
+// GAP-6: exponential-backoff retry — on sync failure reschedule at
+// 5s,10s,20s… capped 5min; reset on success. All live sync triggers go
+// through it (no EventSource/SSE this round).
+const syncRetry = createSyncRetry({
+  syncNow: () => session.syncNow(),
+  onError: (e) => console.warn('[pn] sync retry failed', e),
+});
 if (!session.api.loggedIn) {
   // До входа каркас приложения не показываем: только auth-оверлей поверх.
   const wrap = document.createElement('div');
@@ -50,14 +57,14 @@ if (!session.api.loggedIn) {
     wrap.remove();
     shell.root.removeAttribute('inert');
     shell.root.style.visibility = '';
-    void session.syncNow().catch((e) => console.warn('[pn] post-login sync failed', e));
+    syncRetry.trigger();
   });
 } else {
-  void session.syncNow().catch((e) => console.warn('[pn] resume sync failed', e));
+  syncRetry.trigger();
 }
 window.addEventListener('online', () => {
   status.update({ online: true, queued: session.store.dirtyCount(), conflicts: 0, synced: false });
-  void session.syncNow().catch((e) => console.warn('[pn] reconnect sync failed', e));
+  syncRetry.trigger();
 });
 window.addEventListener('offline', () => status.update({ online: false, queued: session.store.dirtyCount(), conflicts: 0, synced: false }));
 

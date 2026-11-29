@@ -34,6 +34,21 @@ class HttpError implements Exception {
   String toString() => 'HttpError($statusCode): $body';
 }
 
+/// Транспортная ошибка (connection refused / timeout / обрыв сокета), НЕ
+/// HTTP-статус-ответ — зеркало httpx.TransportError в py-порте. Transport
+/// (prod HttpTransport и фейки в тестах) бросает ИМЕННО её при сетевом сбое;
+/// push трактует её как network_error и штатно возвращает частичный ack.
+class TransportError implements Exception {
+  final Object? cause;
+  TransportError([this.cause]);
+  @override
+  String toString() => 'TransportError: $cause';
+}
+
+/// FLUTTER_M2_DESIGN §4 (409-петля): максимум 2 итерации merge+re-PUT на item
+/// за цикл push; после — оставить dirty, записать в conflicted, продолжить.
+const maxPushRetries = 2;
+
 class LocalItem {
   String id;
   String kind;
@@ -267,65 +282,93 @@ class SyncClient {
   }
 
   // ---- push (§6) ----
-  Future<Map<String, List<String>>> push() async {
-    final report = <String, List<String>>{
-      'pushed': [],
-      'merged': [],
-      'conflicted': [],
+  Future<Map<String, dynamic>> push() async {
+    final report = <String, dynamic>{
+      'pushed': <String>[],
+      'merged': <String>[],
+      'conflicted': <String>[],
+      'network_error': false,
     };
+    final pushed = report['pushed'] as List<String>;
+    final merged_ = report['merged'] as List<String>;
+    final conflicted = report['conflicted'] as List<String>;
     final ids = items.keys.toList()..sort();
     for (final itemId in ids) {
       final it = items[itemId]!;
       if (!it.dirty) continue;
-      final payload = {
-        'kind': it.kind,
-        'openMeta': it.openMeta,
-        'body': it.body,
-      };
-      Resp r;
-      if (it.syncedVersion == 0 && it.version == 0) {
-        r = await transport.request('POST', '/api/items',
-            headers: _headers(),
-            jsonBody: {...payload, 'id': itemId});
-        if (r.statusCode == 409 &&
-            r.json is Map &&
-            (r.json as Map)['error'] == 'exists') {
-          r = await transport.request('PUT', '/api/items/$itemId',
-              headers: {..._headers(), 'If-Match': '0'}, jsonBody: payload);
-        }
-      } else {
-        r = await transport.request('PUT', '/api/items/$itemId',
-            headers: {..._headers(), 'If-Match': '${it.syncedVersion}'},
-            jsonBody: payload);
-      }
-      if (r.statusCode == 200 || r.statusCode == 201) {
-        _ack(itemId, r.json as Map);
-        report['pushed']!.add(itemId);
-        continue;
-      }
-      if (r.statusCode == 409) {
-        final server = (r.json as Map)['server'] as Map;
-        // 409 answer carries the FULL server item -> deletion-aware merge
-        final merged =
-            await _mergeWithServer(itemId, server, fullRemote: true);
-        if (merged.flags['textConflict'] == true) {
-          report['conflicted']!.add(itemId);
-        } else {
-          report['merged']!.add(itemId);
-        }
-        final p2 = {
+      try {
+        var payload = {
           'kind': it.kind,
           'openMeta': it.openMeta,
           'body': it.body,
         };
-        final r2 = await transport.request('PUT', '/api/items/$itemId',
-            headers: {..._headers(), 'If-Match': '${it.syncedVersion}'},
-            jsonBody: p2);
-        if (r2.statusCode >= 400) throw HttpError(r2.statusCode, r2.json);
-        _ack(itemId, r2.json as Map);
-        continue;
+        Resp r;
+        if (it.syncedVersion == 0 && it.version == 0) {
+          r = await transport.request('POST', '/api/items',
+              headers: _headers(),
+              jsonBody: {...payload, 'id': itemId});
+          if (r.statusCode == 409 &&
+              r.json is Map &&
+              (r.json as Map)['error'] == 'exists') {
+            r = await transport.request('PUT', '/api/items/$itemId',
+                headers: {..._headers(), 'If-Match': '0'}, jsonBody: payload);
+          }
+        } else {
+          r = await transport.request('PUT', '/api/items/$itemId',
+              headers: {..._headers(), 'If-Match': '${it.syncedVersion}'},
+              jsonBody: payload);
+        }
+        if (r.statusCode == 200 || r.statusCode == 201) {
+          _ack(itemId, r.json as Map);
+          pushed.add(itemId);
+          continue;
+        }
+        if (r.statusCode != 409) {
+          throw HttpError(r.statusCode, r.json);
+        }
+        // 409-петля: merge+re-PUT, не более maxPushRetries итераций
+        var resolved = false;
+        var conflict = false;
+        for (var i = 0; i < maxPushRetries; i++) {
+          final server = (r.json as Map)['server'] as Map;
+          // 409 answer carries the FULL server item -> deletion-aware merge
+          final merged =
+              await _mergeWithServer(itemId, server, fullRemote: true);
+          conflict = merged.flags['textConflict'] == true;
+          payload = {
+            'kind': it.kind,
+            'openMeta': it.openMeta,
+            'body': it.body,
+          };
+          r = await transport.request('PUT', '/api/items/$itemId',
+              headers: {..._headers(), 'If-Match': '${it.syncedVersion}'},
+              jsonBody: payload);
+          if (r.statusCode == 200 || r.statusCode == 201) {
+            _ack(itemId, r.json as Map);
+            resolved = true;
+            break;
+          }
+          if (r.statusCode != 409) {
+            throw HttpError(r.statusCode, r.json);
+          }
+        }
+        if (!resolved) {
+          // ретраи исчерпаны: оставить dirty, запомнить конфликт,
+          // продолжить со следующим item (контракт §4).
+          it.dirty = true;
+          conflicted.add(itemId);
+          continue;
+        }
+        (conflict ? conflicted : merged_).add(itemId);
+      } catch (e) {
+        // HTTP-статус (HttpError) — как раньше: летит вверх. Транспортный
+        // сбой (TransportError — исключение из transport.request, не
+        // HTTP-ответ): стоп, штатно вернуть частичные ack'и с
+        // network_error=true (зеркало _is_network_error в py).
+        if (e is! TransportError) rethrow;
+        report['network_error'] = true;
+        break;
       }
-      if (r.statusCode >= 400) throw HttpError(r.statusCode, r.json);
     }
     return report;
   }
@@ -457,7 +500,12 @@ Future<MergeResult> _mergeWithServer(String itemId, Map server,
     final anyDirty = items.values.any((i) => i.dirty);
     final p2 = anyDirty
         ? await push()
-        : <String, List<String>>{'pushed': [], 'merged': [], 'conflicted': []};
+        : <String, dynamic>{
+            'pushed': <String>[],
+            'merged': <String>[],
+            'conflicted': <String>[],
+            'network_error': false,
+          };
     return {'push': p, 'push2': p2, 'pull': q, 'cursor': cursor};
   }
 

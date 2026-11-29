@@ -140,43 +140,89 @@ export class SyncClient {
   }
 
   // ---- push (§6) ----
+  /**
+   * Per-item bounded push (GAP-4). A 409 (with full server item) triggers at
+   * most MAX_MERGE_RETRIES merge+re-PUT iterations; if the fight is still not
+   * won, the item stays dirty and is recorded in report.conflicted, and the
+   * batch CONTINUES with the remaining items. A transport-class failure
+   * (network error, non-409, or 409 without server item) ends the batch —
+   * remaining items stay queued for the next cycle. In every case the store
+   * is flushed in finally, so acks earned earlier in the batch persist and
+   * push() never throws on per-item conflicts.
+   */
   async push(): Promise<Pick<SyncReport, 'pushed' | 'merged' | 'conflicted'>> {
+    const MAX_MERGE_RETRIES = 2;
     const report = { pushed: [] as string[], merged: [] as string[], conflicted: [] as string[] };
     const ids = [...this.store.items.keys()].sort();
-    for (const id of ids) {
-      const it = this.store.items.get(id)!;
-      if (!it.dirty) continue;
-      const payload = { kind: it.kind, openMeta: it.openMeta, body: it.body };
-      try {
-        let server: ItemWire;
-        if (it.syncedVersion === 0 && it.version === 0) {
-          try {
-            server = (await this.api.createItem({ id, ...payload })) as ItemWire;
-          } catch (e) {
-            if (e instanceof ApiError && e.status === 409 && e.body.error === 'exists') {
-              server = await this.api.putItem(id, payload, 0);
-            } else throw e;
+    try {
+      for (const id of ids) {
+        const it = this.store.items.get(id)!;
+        if (!it.dirty) continue;
+        const payload = { kind: it.kind, openMeta: it.openMeta, body: it.body };
+        let done = false;
+        let stop = false;
+        let hadConflict = false;
+        let textConflict = false;
+        let conflict: ApiError | null = null;
+        try {
+          let server: ItemWire;
+          if (it.syncedVersion === 0 && it.version === 0) {
+            try {
+              server = (await this.api.createItem({ id, ...payload })) as ItemWire;
+            } catch (e) {
+              if (e instanceof ApiError && e.status === 409 && e.body.error === 'exists') {
+                server = await this.api.putItem(id, payload, 0);
+              } else throw e;
+            }
+          } else {
+            server = await this.api.putItem(id, payload, it.syncedVersion);
           }
-        } else {
-          server = await this.api.putItem(id, payload, it.syncedVersion);
+          this.ack(id, server);
+          report.pushed.push(id);
+          done = true;
+        } catch (e) {
+          if (e instanceof ApiError && e.status === 409 && e.serverItem) {
+            // 409 carries the FULL server item → deletion-aware openMeta merge
+            hadConflict = true;
+            conflict = e;
+          } else {
+            stop = true; // transport-class failure: end the batch, keep the queue
+          }
         }
-        this.ack(id, server);
-        report.pushed.push(id);
-      } catch (e) {
-        if (!(e instanceof ApiError) || e.status !== 409 || !e.serverItem) throw e;
-        // 409 carries the FULL server item → deletion-aware openMeta merge
-        const m = this.mergeWithServer(id, e.serverItem, true);
-        (m.flags.textConflict ? report.conflicted : report.merged).push(id);
-        const it2 = this.mustGet(id);
-        const server2 = await this.api.putItem(
-          id,
-          { kind: it2.kind, openMeta: it2.openMeta, body: it2.body },
-          it2.syncedVersion,
-        );
-        this.ack(id, server2);
+        // Bounded merge+re-PUT loop: max MAX_MERGE_RETRIES iterations.
+        for (let i = 0; conflict !== null && i < MAX_MERGE_RETRIES; i++) {
+          const m = this.mergeWithServer(id, conflict.serverItem!, true);
+          textConflict = textConflict || Boolean(m.flags.textConflict);
+          const it2 = this.mustGet(id);
+          try {
+            const server2 = await this.api.putItem(
+              id,
+              { kind: it2.kind, openMeta: it2.openMeta, body: it2.body },
+              it2.syncedVersion,
+            );
+            this.ack(id, server2);
+            done = true;
+            conflict = null;
+          } catch (e) {
+            if (e instanceof ApiError && e.status === 409 && e.serverItem) {
+              conflict = e; // another 409 mid-fight: merge again if budget allows
+            } else {
+              conflict = null;
+              stop = true;
+            }
+          }
+        }
+        if (hadConflict && done) {
+          (textConflict ? report.conflicted : report.merged).push(id);
+        } else if (hadConflict && !stop) {
+          // retries exhausted (second 409): leave dirty in queue, report honestly
+          report.conflicted.push(id);
+        }
+        if (stop) break;
       }
+    } finally {
+      this.store.flush(); // acks from earlier items always persist (GAP-4)
     }
-    this.store.flush();
     return report;
   }
 
