@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pncore/pncore.dart' as core;
@@ -50,6 +51,11 @@ final orchestratorProvider = Provider<SyncOrchestrator>((ref) {
       return t;
     },
   );
+  // GAP-2: connectivity_plus was declared but never wired — start watching
+  // so reconnecting Wi-Fi/data drains the outbox immediately. Android-only:
+  // desktop/test hosts either lack the plugin or leave its channel pending,
+  // which leaks a live subscription/timer into every widget test.
+  if (Platform.isAndroid) o.startConnectivityWatch();
   ref.onDispose(o.dispose);
   return o;
 });

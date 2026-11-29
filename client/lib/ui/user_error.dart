@@ -43,6 +43,7 @@ String userError(Object e) {
   // orchestrator stores stringified errors ('unauthorized', '500', '$e')
   if (e is String) {
     if (e == 'unauthorized') return kSessionExpired;
+    if (e == 'offline') return kNetworkError;
     final code = int.tryParse(e);
     if (code != null) return _byStatus(code);
   }

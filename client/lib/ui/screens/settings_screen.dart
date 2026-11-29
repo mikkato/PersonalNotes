@@ -159,6 +159,7 @@ class SettingsScreen extends ConsumerWidget {
             title: const Text('Синхронизация'),
             subtitle: Text('фаза: ${sync.phase}, курсор: ${sync.cursor}, '
                 'dirty: ${sync.dirtyCount}'
+                '${sync.conflictedCount > 0 ? ', конфликтов: ${sync.conflictedCount}' : ''}'
                 // MAJOR (UX-1): orchestrator stores raw stringified errors —
                 // map to friendly RU before showing.
                 '${sync.error != null ? ', ошибка: ${userError(sync.error!)}' : ''}'),
@@ -183,7 +184,17 @@ class SettingsScreen extends ConsumerWidget {
             title: const Text('Выход'),
             textColor: Theme.of(context).colorScheme.error,
             onTap: () async {
-              await ref.read(mkSessionProvider).clear();
+              // SECURITY MAJOR: clear() left mk_unlock, pn.refresh,
+              // pn.access and the biometric_unlock flag alive → biometric
+              // unlock still granted full access after «logout». clearAll()
+              // wipes MK + tokens + the biometric MK copy; the dao flag must
+              // go too, and both biometric providers must re-read it so the
+              // UnlockScreen button cannot resurrect from cached state.
+              await ref.read(mkSessionProvider).clearAll();
+              await ref.read(daoProvider).metaDelete('biometric_unlock');
+              ref.invalidate(biometricEnabledProvider);
+              ref.invalidate(canBiometricUnlockProvider);
+              ref.read(accessTokenProvider.notifier).state = null;
               ref.read(lockedProvider.notifier).state = true;
             },
           ),

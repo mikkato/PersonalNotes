@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:dio/dio.dart' show DioException, DioExceptionType;
 import 'package:http/http.dart' as http;
 import 'package:pncore/pncore.dart' as core;
 
@@ -18,12 +21,17 @@ class SyncStatus {
   final String? error;
   final int cursor;
   final int dirtyCount;
+
+  /// Defensive read of the pncore report's 'conflicted' list (parallel
+  /// pncore change: push() never throws on 2nd-409, it reports here).
+  final int conflictedCount;
   final DateTime? lastSyncAt;
   const SyncStatus(
       {this.phase = 'idle',
       this.error,
       this.cursor = 0,
       this.dirtyCount = 0,
+      this.conflictedCount = 0,
       this.lastSyncAt});
 
   SyncStatus copyWith(
@@ -31,12 +39,14 @@ class SyncStatus {
           String? error,
           int? cursor,
           int? dirtyCount,
+          int? conflictedCount,
           DateTime? lastSyncAt}) =>
       SyncStatus(
           phase: phase ?? this.phase,
           error: error,
           cursor: cursor ?? this.cursor,
           dirtyCount: dirtyCount ?? this.dirtyCount,
+          conflictedCount: conflictedCount ?? this.conflictedCount,
           lastSyncAt: lastSyncAt ?? this.lastSyncAt);
 }
 
@@ -63,6 +73,15 @@ class SyncOrchestrator {
   bool _again = false;
   Timer? _debounce;
 
+  /// GAP-2: connectivity stream subscription + last-known connectivity edge.
+  StreamSubscription<List<ConnectivityResult>>? _connSub;
+  bool _wasConnected = true;
+
+  /// Test seams (defaults hit the real connectivity_plus plugin; the plugin
+  /// is a singleton we cannot subclass, so we inject plain functions).
+  final Future<List<ConnectivityResult>> Function() checkConnectivity;
+  final Stream<List<ConnectivityResult>> Function() connectivityChanges;
+
   final _statusCtl = StreamController<SyncStatus>.broadcast();
   Stream<SyncStatus> get statusStream => _statusCtl.stream;
   SyncStatus _status = const SyncStatus();
@@ -77,8 +96,22 @@ class SyncOrchestrator {
     required this.onTokenExpired,
     this.rotateToken,
     this.transportFactory = _defaultTransport,
+    Future<List<ConnectivityResult>> Function()? checkConnectivity,
+    Stream<List<ConnectivityResult>> Function()? connectivityChanges,
   })  : dao = Dao(db),
-        store = DriftSyncStore(db);
+        store = DriftSyncStore(db),
+        checkConnectivity = checkConnectivity ??
+            (() => Connectivity().checkConnectivity()),
+        connectivityChanges =
+            connectivityChanges ?? (() => Connectivity().onConnectivityChanged),
+        // The gate is only meaningful where the plugin actually answers:
+        // injected seams (tests) or Android. On other hosts the platform
+        // channel can hang forever and fake-async never runs the real 2s
+        // timeout — skip the gate entirely there.
+        _connGateActive =
+            checkConnectivity != null || Platform.isAndroid;
+
+  final bool _connGateActive;
 
   static core.Transport _defaultTransport(String url) => IoTransport(url);
 
@@ -110,6 +143,27 @@ class SyncOrchestrator {
   }
 
   Future<void> syncNow() async {
+    // GAP-2: cheap offline gate — skip a doomed round-trip when the OS says
+    // there is no connectivity at all (badge the UI instead). Best-effort:
+    // plugin missing/errors (desktop/tests) => fall through and try anyway.
+    try {
+      if (_connGateActive) {
+        // Hard timeout: an unresponsive plugin (test hosts, exotic ROMs) must
+        // never wedge syncNow — treat "no answer" as "try anyway".
+        final results = await checkConnectivity().timeout(
+            const Duration(seconds: 2),
+            onTimeout: () => [ConnectivityResult.wifi]);
+        final connected = results.any((r) => r != ConnectivityResult.none);
+        _wasConnected = connected;
+        if (!connected) {
+          _emit(_status.copyWith(
+              phase: 'offline',
+              error: 'offline',
+              dirtyCount: (await dao.dirtyIds()).length));
+          return;
+        }
+      }
+    } catch (_) {}
     if (_mutex != null) {
       _again = true;
       return _mutex!.future;
@@ -134,23 +188,146 @@ class SyncOrchestrator {
     try {
       final res = await c.sync();
       await store.persist(c);
-      final dirty = (res['push2'] as Map?)?['conflicted'] != null
-          ? (await dao.dirtyIds()).length
-          : 0;
+      // GAP-2/pn-core defensive: newer pncore push() never throws on network
+      // errors but reports them; older versions report 'conflicted' per-phase.
+      // Read both shapes with fallbacks (never assume a key exists).
+      final netErr = _reportNetworkError(res);
+      if (netErr) {
+        _emit(_status.copyWith(
+            phase: 'offline',
+            error: 'offline',
+            cursor: c.cursor,
+            dirtyCount: (await dao.dirtyIds()).length));
+        return;
+      }
+      // GAP-3: dirtyCount is ALWAYS the truth from the dao, not a guess.
+      // Defensive read of report['conflicted'] (new pncore never throws on
+      // 2nd-409): conflicted rows stay dirty, so they surface via dirtyCount
+      // AND via the additive conflictedCount for status display.
+      final conflicted = _reportConflicted(res);
+      final dirty = (await dao.dirtyIds()).length;
       _emit(SyncStatus(
           phase: 'idle',
           cursor: c.cursor,
           dirtyCount: dirty,
+          conflictedCount: conflicted,
           lastSyncAt: DateTime.now()));
     } on core.HttpError catch (e) {
+      // (D) push/pull mutate `c` in place before throwing (acked items,
+      // merged conflicts, per-page pull) — persist that partial progress.
+      await _persistPartial(c);
+      // GAP-3: dirtyCount always computed from the dao, even on error.
+      final dirty = (await dao.dirtyIds()).length;
       if (e.statusCode == 401) {
         await onTokenExpired();
-        _emit(_status.copyWith(phase: 'error', error: 'unauthorized'));
+        _emit(_status.copyWith(
+            phase: 'error', error: 'unauthorized', dirtyCount: dirty));
       } else {
-        _emit(_status.copyWith(phase: 'error', error: '${e.statusCode}'));
+        _emit(_status.copyWith(
+            phase: 'error', error: '${e.statusCode}', dirtyCount: dirty));
       }
     } catch (e) {
-      _emit(_status.copyWith(phase: 'error', error: '$e'));
+      await _persistPartial(c);
+      final dirty = (await dao.dirtyIds()).length;
+      // GAP-3: transport-level failures (no route / connection reset / DNS)
+      // classify as offline, with the real dirty backlog from the dao.
+      if (_isOfflineError(e)) {
+        _emit(_status.copyWith(
+            phase: 'offline', error: 'offline', dirtyCount: dirty));
+      } else {
+        _emit(_status.copyWith(phase: 'error', error: '$e', dirtyCount: dirty));
+      }
+    }
+  }
+
+  /// (D) Best-effort persist of whatever the client model already merged
+  /// when a sync phase threw mid-way (cursor + acked/merged items survive).
+  Future<void> _persistPartial(core.SyncClient c) async {
+    try {
+      await store.persist(c);
+    } catch (_) {
+      // partial persist must never mask the original error
+    }
+  }
+
+  static bool _isOfflineError(Object e) {
+    if (e is SocketException) return true;
+    if (e is HttpException) return true;
+    if (e is TimeoutException) return true;
+    if (e is DioException) {
+      return e.type == DioExceptionType.connectionError ||
+          e.type == DioExceptionType.connectionTimeout ||
+          e.type == DioExceptionType.sendTimeout ||
+          e.type == DioExceptionType.receiveTimeout;
+    }
+    // pncore transport (dart:io HttpClient) surfaces the raw errors below.
+    final s = e.toString();
+    return s.contains('SocketException') ||
+        s.contains('Failed host lookup') ||
+        s.contains('Connection refused');
+  }
+
+  static bool _reportNetworkError(Map res) {
+    for (final k in const ['push', 'push2', 'pull']) {
+      final r = res[k];
+      if (r is Map && r['network_error'] == true) return true;
+    }
+    return res['network_error'] == true;
+  }
+
+  static int _reportConflicted(Map res) {
+    var n = 0;
+    for (final k in const ['push', 'push2', 'pull']) {
+      final r = res[k];
+      if (r is Map) n += (r['conflicted'] as List?)?.length ?? 0;
+    }
+    return n;
+  }
+
+  /// GAP-2: start watching connectivity. On transition to a connected
+  /// network (with a dirty backlog to drain) triggers a sync; on loss of
+  /// connectivity emits phase='offline' immediately (before a doomed sync).
+  Future<void> startConnectivityWatch() async {
+    _connSub?.cancel();
+    // Plugin presence probe: on hosts without connectivity_plus (widget
+    // tests on desktop, web), checkConnectivity throws MissingPluginException
+    // — catch it HERE and stay unwatched. Without this gate the failed
+    // EventChannel activation is reported through FlutterError.onError and
+    // fails unrelated widget tests.
+    try {
+      // Hard timeout: on some test hosts the platform channel never answers
+      // (not even MissingPluginException) — an unbounded await wedges every
+      // widget test that builds the provider scope.
+      await checkConnectivity().timeout(const Duration(seconds: 2));
+    } catch (_) {
+      return;
+    }
+    try {
+      _connSub = connectivityChanges().listen((results) async {
+        final connected =
+            results.any((r) => r != ConnectivityResult.none);
+        if (connected && !_wasConnected) {
+          // offline -> online edge: drain the outbox now instead of waiting
+          // for the next poll/WorkManager window.
+          if ((await dao.dirtyIds()).isNotEmpty) {
+            syncNow();
+          } else {
+            scheduleSoon();
+          }
+        } else if (!connected && _wasConnected) {
+          // online -> offline edge: badge the UI with the real backlog.
+          _emit(_status.copyWith(
+              phase: 'offline',
+              error: 'offline',
+              dirtyCount: (await dao.dirtyIds()).length));
+        }
+        _wasConnected = connected;
+      }, onError: (_) {
+        // plugin vanished mid-session (tests/desktop): stay quiet, syncNow
+        // gate + error classification still emit phase 'offline'.
+      });
+    } catch (_) {
+      // stream unavailable — syncNow gate + classification still cover it.
     }
   }
 
@@ -200,6 +377,7 @@ class SyncOrchestrator {
 
   void dispose() {
     _debounce?.cancel();
+    _connSub?.cancel();
     _statusCtl.close();
   }
 }
@@ -208,10 +386,14 @@ class SyncOrchestrator {
 /// works whenever MK is available in secure storage (frozen decision §4).
 /// BLOCKER-1: pulls the access token from secure storage; when missing but a
 /// refresh token exists, rotates it via POST /api/auth/refresh first.
-Future<void> syncNowBackground() async {
+///
+/// GAP-4 seam: returns the resulting SyncStatus phase so the WorkManager
+/// callback can report failure (network/server errors → Android backs off)
+/// instead of blindly reporting success. 'no-session' when nothing to do.
+Future<String> syncNowBackgroundStatus() async {
   // Guarded best-effort: no session → nothing to do.
   final session = MkSession();
-  if (!await session.restore()) return;
+  if (!await session.restore()) return 'no-session';
   final db = AppDatabase.open();
   final o = SyncOrchestrator(
     db: db,
@@ -228,10 +410,15 @@ Future<void> syncNowBackground() async {
   );
   try {
     await o.syncNow();
+    return o.status.phase;
   } finally {
     o.dispose();
     await db.close();
   }
+}
+
+Future<void> syncNowBackground() async {
+  await syncNowBackgroundStatus();
 }
 
 Future<({int status, Map body})> httpPostJson(

@@ -7,6 +7,7 @@ import 'package:pncore/pncore.dart' as core;
 
 import '../../db/dao.dart';
 import '../../state/providers.dart';
+import '../../sync/orchestrator.dart';
 import '../widgets/tag_chips.dart';
 
 /// Brief dp/sp table (FROZEN): row 68dp min / gutter 16 / sticky header 32 /
@@ -72,6 +73,15 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
 
     final pinned = all.where((n) => n.pinned).toList();
     final rest = all.where((n) => !n.pinned).toList();
+
+    // GAP-3: «офлайн · N не синхр.» badge — lightweight strip under the
+    // header when the last sync attempt hit the network wall (phase
+    // 'offline' from SyncOrchestrator, dirtyCount computed from the dao).
+    final sync =
+        ref.watch(syncStatusProvider).valueOrNull ?? const SyncStatus();
+    final offlineBanner = sync.phase == 'offline'
+        ? OfflineBadge(key: const Key('offline-badge'), dirty: sync.dirtyCount)
+        : null;
 
     // MAJOR (UX-4): empty state — first-run vs filtered-no-results variants
     final filtering = notifier.query.isNotEmpty ||
@@ -148,9 +158,13 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
           ),
         ],
       ),
-      body: loading
-          ? const Center(child: CircularProgressIndicator())
-          : all.isEmpty
+      body: Column(
+        children: [
+          if (offlineBanner != null) offlineBanner,
+          Expanded(
+            child: loading
+                ? const Center(child: CircularProgressIndicator())
+                : all.isEmpty
               ? (filtering
                   ? EmptyStateWidget(
                       keyValue: const Key('notes-empty'),
@@ -200,6 +214,43 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
                 ],
               ),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// GAP-3: «офлайн · N не синхр.» — thin status strip in the existing
+/// section-header language (12sp w600 onSurfaceVariant on surfaceContainerLow)
+/// shown while SyncOrchestrator reports phase 'offline'.
+class OfflineBadge extends StatelessWidget {
+  final int dirty;
+  const OfflineBadge({super.key, required this.dirty});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      color: cs.surfaceContainerHighest,
+      elevation: 0,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: kGutter, vertical: 6),
+        child: Row(
+          children: [
+            Icon(Icons.cloud_off, size: 14, color: cs.onSurfaceVariant),
+            const SizedBox(width: 6),
+            Text(
+              dirty > 0 ? 'офлайн · $dirty не синхр.' : 'офлайн',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: cs.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
