@@ -277,3 +277,36 @@ def test_ulid_shape():
     u = ulid()
     assert len(u) == 26 and u == u.upper()
     assert set(u) <= set("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+
+
+def test_fresh_edited_note_pushes_via_post_not_put(srv):
+    """РЕГРЕСС (v1.3.1): заметка, созданная офлайн и отредактированная до
+    первой синхронизации, имеет synced_version=0 и version>0 (клиент бампит
+    локальную версию на каждый сейв). Старое условие `synced==0 and version==0`
+    отправляло её PUT'ом на несуществующий item -> вечный 404 и 'Не
+    получилось, попробуйте ещё раз'. Теперь POST обязателен для не-ack'd."""
+    c = make_client(srv)
+    it = c.new_note(ITEM, "v1", META)
+    c.set_note(ITEM, "v2", META)
+    it.version = 1          # как делает flutter/drift-гидратация клиента
+    rep = c.push()
+    assert rep["pushed"] == [ITEM]
+    assert not c.items[ITEM].dirty
+    assert srv.items[ITEM]["body"] == it.body
+
+
+def test_exists_fallback_enters_merge_loop(srv):
+    """POST отдаёт 409 exists (item создало другое устройство) -> PUT
+    If-Match=0 даёт 409 conflict с серверным item -> merge-цикл разрешает."""
+    other = make_client(srv)
+    srv.items[ITEM] = {
+        "id": ITEM, "kind": "note", "openMeta": {},
+        "body": seal_note(ITEM, other.mk, "server text", META),
+        "version": 1, "updatedAt": "2026-01-01T00:00:00.000Z"}
+    c = make_client(srv)
+    it = c.new_note(ITEM, "local text", META)
+    it.version = 2
+    rep = c.push()
+    # merge LWW: серверный ghost есть, локальная редакция новее timestamp'ом
+    assert rep["pushed"] == [ITEM] or ITEM in rep["merged"]
+    assert ITEM not in rep["conflicted"]
