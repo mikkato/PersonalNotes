@@ -28,23 +28,25 @@ class MainActivity : FlutterFragmentActivity() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 // успешная разблокировка keyguard'а системным кредом
-                Intent.ACTION_USER_PRESENT ->
-                    if (paused) unlockedWhilePaused = true
+                Intent.ACTION_USER_PRESENT -> unlockedWhilePaused = true
                 // экран гас при блокировке устройства (face-unlock может не
                 // погасить экран и не всегда даёт USER_PRESENT — это второй
                 // сигнал «устройство блокировали»); возврат к нам после
                 // SCREEN_OFF возможен только разблокировав смартфон.
-                Intent.ACTION_SCREEN_OFF ->
-                    if (paused) screenOffWhilePaused = true
+                // Флаг ставим без гейда paused: SCREEN_OFF приходит раньше
+                // onPause, а consumeUnlock Dart дёргает только когда MK уже
+                // сброшен на паузе — ложного «пускаем» не выходит.
+                Intent.ACTION_SCREEN_OFF -> screenOffWhilePaused = true
             }
         }
     }
 
     @Volatile private var screenOffWhilePaused = false
 
-    override fun onCreate(savedInstanceState: android.os.Bundle?) {
-        super.onCreate(savedInstanceState)
-        MethodChannel(flutterEngine!!.binaryMessenger, "pn/device")
+    override fun configureFlutterEngine(
+        flutterEngine: io.flutter.embedding.engine.FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pn/device")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "consumeUnlock" -> {
@@ -58,10 +60,11 @@ class MainActivity : FlutterFragmentActivity() {
             }
     }
 
-    override fun onStart() {
-        super.onStart()
-        // ACTION_USER_PRESENT защищён и доставляется только динамическим
-        // получателям — регистрируем, пока активность жива.
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Регистрируем на всё время жизни процесса: после гашения экрана
+        // активность уходит в onStop, и регистрация только до onStop теряла
+        // USER_PRESENT при разблокировке (ключевой сигнал v1.4).
         val f = IntentFilter(Intent.ACTION_USER_PRESENT)
         f.addAction(Intent.ACTION_SCREEN_OFF)
         try {
@@ -74,9 +77,9 @@ class MainActivity : FlutterFragmentActivity() {
         } catch (_: Exception) {}
     }
 
-    override fun onStop() {
+    override fun onDestroy() {
         try { unregisterReceiver(lockReceiver) } catch (_: Exception) {}
-        super.onStop()
+        super.onDestroy()
     }
 
     override fun onPause() {
