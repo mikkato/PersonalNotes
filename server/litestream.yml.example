@@ -1,14 +1,14 @@
-# Litestream: WAL-репликация /data/pn.sqlite3 → S3 (big-nas 192.168.1.64).
-# Скопировать в litestream.yml (в .gitignore), подставить реальный endpoint/ключи.
-# Sitecar-сервис в docker-compose.yml:
-#   litestream:
-#     image: litestream/litestream:0.5
-#     restart: unless-stopped
-#     command: replicate
-#     volumes: [ "pn-data:/data:ro", "./litestream.yml:/etc/litestream.yml:ro" ]
-#     depends_on: [ pnserver ]
+# Litestream: WAL-репликация /db/pn.sqlite3 -> S3 (MinIO big-nas 192.168.1.64:9000).
+# Рабочая копия — server/litestream.yml (в .gitignore, содержит ключи).
+# Сайткар litestream уже в docker-compose.yml (том pn-data => /db, ro).
 dbs:
-  - path: /data/pn.sqlite3
+  - path: /db/pn.sqlite3
     replicas:
-      - url: s3://ACCESS_KEY:SECRET_KEY@192.168.1.64:9000/pn-backups/pn
-        # если MinIO за TLS: https://... ; при самоподписанном сертификате — force-path-style/настройки TLS по докам litestream
+      - type: s3
+        endpoint: 192.168.1.64:9000
+        bucket: pn-backups
+        path: pn
+        access-key-id: pnbackup
+        secret-access-key: SET_ME
+        forcePathStyle: true
+        disableTLS: true
