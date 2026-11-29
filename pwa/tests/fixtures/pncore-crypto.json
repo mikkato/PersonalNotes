@@ -1,0 +1,128 @@
+{
+ "mkVectors": [
+  {
+   "email": "alice@example.com",
+   "password": "correcТ-конь♥123",
+   "masterKeyHex": "08ba05eb3168e0e674b7fecb62c8dd86cd76268396e02e41da3618ea2aca0d98"
+  },
+  {
+   "email": "Bob@Example.COM",
+   "password": "",
+   "masterKeyHex": "9a92a245bbd9ce18145cabb03fcdadfe250a0bd9a232193fd35bc7669cbd0786"
+  },
+  {
+   "email": "user+tag@поддомен.рф",
+   "password": "🔑пароль-🚀",
+   "masterKeyHex": "14dd8415e9414b420576ceeb327a6bb09f1d8131b1c763b292c2df79b2a5d05b"
+  }
+ ],
+ "xchachaKat": [
+  {
+   "name": "empty",
+   "keyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "nonceHex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "aadHex": "",
+   "ptHex": "",
+   "ctHex": "6289c79945ff9917304856be811f0dfe"
+  },
+  {
+   "name": "empty-pt-aad",
+   "keyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "nonceHex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "aadHex": "6974656d2d64656b",
+   "ptHex": "",
+   "ctHex": "19acde3412cd1442c25c8b60257957a3"
+  },
+  {
+   "name": "one-byte",
+   "keyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "nonceHex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "aadHex": "",
+   "ptHex": "00",
+   "ctHex": "838b580174405f40c744ed293a218af86e"
+  },
+  {
+   "name": "text",
+   "keyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "nonceHex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "aadHex": "303153594e434954454d3030303030303030303030303041626f6479",
+   "ptHex": "74686520717569636b2062726f776e20666f78",
+   "ctHex": "f79b3c67b0e7853eaea500a28cabf776608102c83f35189c86bf61b6ff533db90996c8"
+  },
+  {
+   "name": "unicode-json",
+   "keyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "nonceHex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "aadHex": "6969646d657461",
+   "ptHex": "7b2274657874223a22d0bfd180d0b8d0b2d0b5d18220f09fa68a20776f726c64227d",
+   "ctHex": "f8d12d22b9e6ce67e755dd01630c2186b43ecf0148dda338a0c9858a07ef4c0aa1cc0da685eb532de681cef8858faf2dda38"
+  },
+  {
+   "name": "pad-boundary-15",
+   "keyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "nonceHex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "aadHex": "616164",
+   "ptHex": "414141414141414141414141414141",
+   "ctHex": "c2b2180680d3ad1c84c42391a29dd84dfd6dacdfa8398ef777d98d5702a2ae"
+  },
+  {
+   "name": "pad-boundary-16",
+   "keyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "nonceHex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "aadHex": "616164",
+   "ptHex": "42424242424242424242424242424242",
+   "ctHex": "c1b11b0583d0ae1f87c72092a19edb149f462298e607f4d5b5bc691dfd48aeb3"
+  }
+ ],
+ "goldenEnvelopes": [
+  {
+   "itemId": "01HZXAMPLE000000000000AA",
+   "text": "Привет 🌍 hello — mixed!\nsecond line",
+   "meta": {
+    "title": "Идеи 🌍",
+    "tags": [
+     "a",
+     "б"
+    ],
+    "pinned": true,
+    "folderId": null,
+    "markdown": true,
+    "deleted": false,
+    "trashedAt": null
+   },
+   "envelopeB64": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAolZXTCyZnmqOt7gm3i28mBzL2CGUAcWaQC4KBRlwu4G/y59+DkfSqCPX0ka4vo3Phg6qi0D7p/cyVcXtm2KnDrJ1fH9H6lM8QYELH2Q5dvOxTtOnamIEm4atwGzt18ETLjHAnLGVC0NbTjBSl1C1jjwoLWlnVBXkY3I8aa8CnlvrWoPMVi8HQH6KHf36wMsk3+Xv7FTsub8K6dMsHKCVuKI/32pc0ok2G9scAZdxqvZV9wjAB6sQHQeIDYkc/XkB2YiyUCynqZHl1EYtGOh/FeMPAgRbF18qArBMPKjiSaSD27L7TSQ9dzmOWGejv+05NP6O3kf23VaWj07uc3nXYtXljOJc7N7gdRACHOWdKte4TrnT0GBBUI7pRDzfJEUfeAmcy3YUCC9QNoIE2poc9LthY8aP2d4sr+G2Wtnn4WQoxQTA6+GeB3UC/OJq"
+  },
+  {
+   "itemId": "01HZXAMPLE000000000000AA",
+   "tagfolderBody": {
+    "name": "Важное 📁",
+    "index": 3
+   },
+   "envelopeB64": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAj/blhb1qoDAxAxurmppWTxuiDq9VD0iXGiOTkTD52V4kajdLtz36uwN6zHOKrAUkDGDmZH81vbfN738V6X6GYyrVtHl0gmUbInbix/XsUV0F0iEY+4v/LAO+1agqpefS4LmUdkRHUT3nzWlhB8ZnS3P6HuyN/ojD4glJF7NomiQxfsCqNEDFn7IGWrhGFVd3OjrSxRB7TuDm2Hq2dAmlUIZTRQOlhaUBqoSPgT29IMmZwRnpEwSp+RNR9TZd8eN5G8jWBeQpn1TxL3wgJo/CpEWPYNtxTY59nMDCOpQGNZK7g/dM7bUUJzg+kMrMo1Sf7IswC/DKZAxWXBUsQJ2xIzr+VWxaK1GbwlfLkjheY/H8PmkKvk3vq8uH/3MK/euFrWo3tmQI"
+  }
+ ],
+ "kdfSaltHex": {
+  "alice@example.com": "086d7b75d4b79c843c08d82de556c211139a484b3917927eb853019141486a71",
+  "Bob@Example.COM": "6b256d83b23f25277e671249d1bba5a4e8e5b12e949210f2f146b72cc9963ff8"
+ },
+ "argon2RawKats": [
+  {
+   "email": "alice@example.com",
+   "password": "correcТ-конь♥123",
+   "kdfSaltHex": "086d7b75d4b79c843c08d82de556c211139a484b3917927eb853019141486a71",
+   "rawHex": "4b8cd446e4c0460384fdacd9d9141216016ac1e3df7702864bed67e53bbc3528"
+  },
+  {
+   "email": "Bob@Example.COM",
+   "password": "",
+   "kdfSaltHex": "6b256d83b23f25277e671249d1bba5a4e8e5b12e949210f2f146b72cc9963ff8",
+   "rawHex": "035e2f63bb9b4c7247164e46b5c5851e507ee306cc7b35e5337d90416027f7aa"
+  },
+  {
+   "email": "user+tag@поддомен.рф",
+   "password": "🔑пароль-🚀",
+   "kdfSaltHex": "e11ce398952a2a91fb24df595bcd75da3b8b706bd045e0dbc652544a6f8ab5d6",
+   "rawHex": "fecdfbe4d2242db0487f1a59d8014c97462f711b82727c341b4123f14301068f"
+  }
+ ]
+}

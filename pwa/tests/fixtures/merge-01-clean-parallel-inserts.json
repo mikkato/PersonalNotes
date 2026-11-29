@@ -1,0 +1,56 @@
+{
+ "name": "clean-parallel-inserts",
+ "base": {
+  "text": "the quick fox jumps",
+  "meta": {
+   "title": "",
+   "tags": [],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "deleted": false,
+   "trashedAt": null
+  },
+  "updatedAt": "2026-01-01T00:00:00.000Z"
+ },
+ "local": {
+  "text": "the quick brown fox jumps",
+  "meta": {
+   "title": "",
+   "tags": [],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "deleted": false,
+   "trashedAt": null
+  },
+  "updatedAt": "2026-01-02T00:00:00.000Z"
+ },
+ "remote": {
+  "text": "the quick fox jumps high",
+  "meta": {
+   "title": "",
+   "tags": [],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "deleted": false,
+   "trashedAt": null
+  },
+  "updatedAt": "2026-01-03T00:00:00.000Z"
+ },
+ "expected": {
+  "text": "the quick brown fox jumps high",
+  "meta": {
+   "title": "the quick brown fox jumps high",
+   "tags": [],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "trashedAt": null,
+   "deleted": false
+  },
+  "updatedAt": "2026-01-03T00:00:00.000Z",
+  "flags": {}
+ }
+}

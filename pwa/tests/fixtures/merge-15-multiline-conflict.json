@@ -1,0 +1,58 @@
+{
+ "name": "multiline-conflict",
+ "base": {
+  "text": "line one\nline two\nline three\n",
+  "meta": {
+   "title": "",
+   "tags": [],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "deleted": false,
+   "trashedAt": null
+  },
+  "updatedAt": "2026-01-01T00:00:00.000Z"
+ },
+ "local": {
+  "text": "line one LOCAL\nline two\nline three\n",
+  "meta": {
+   "title": "",
+   "tags": [],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "deleted": false,
+   "trashedAt": null
+  },
+  "updatedAt": "2026-01-02T00:00:00.000Z"
+ },
+ "remote": {
+  "text": "line one REMOTE\nline two edited\nline three\n",
+  "meta": {
+   "title": "",
+   "tags": [],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "deleted": false,
+   "trashedAt": null
+  },
+  "updatedAt": "2026-01-03T00:00:00.000Z"
+ },
+ "expected": {
+  "text": "line one\n<<<<<<< PersonalNotes local\n LOCAL\n=======\n REMOTE\n>>>>>>> PersonalNotes remote\nline two edited\nline three\n",
+  "meta": {
+   "title": "line one",
+   "tags": [],
+   "pinned": false,
+   "folderId": null,
+   "markdown": true,
+   "trashedAt": null,
+   "deleted": false
+  },
+  "updatedAt": "2026-01-03T00:00:00.000Z",
+  "flags": {
+   "textConflict": true
+  }
+ }
+}

@@ -31,6 +31,8 @@ export interface OpenMeta {
   sortKey: string;
   folderOpenId: string | null;
   published: boolean;
+  /** The wire object is opaque JSON — clients pass future keys through (§R1.1-2). */
+  [key: string]: unknown;
 }
 
 /** sealedBody JSON for note items: {"text":"...content..."} */
