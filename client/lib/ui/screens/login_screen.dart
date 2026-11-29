@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../crypto/kit.dart';
 import '../../state/api_provider.dart';
 import '../../state/providers.dart';
+import '../recover_flow.dart';
+import '../user_error.dart';
 import 'recover_screen.dart';
 import 'unlock_screen.dart';
 
@@ -32,23 +33,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     super.dispose();
   }
 
-  /// D6 wiring: wizard uses the real crypto + recovery-reset endpoint; the
-  /// restored MK goes to MkSession (D4: no re-derivation from the new pw).
-  RecoverScreen _recoverScreen() => RecoverScreen(
-        restore: (bytes, email, words, codes) => restoreMkFromFile(bytes, email,
-            words: words.isNotEmpty ? words : null,
-            codes: codes.isNotEmpty ? codes : null),
-        reset: (email, keycheckHex, password) async {
-          final v = await verifierHex(email, password);
-          await recoveryReset(ref, _serverUrl(),
-              email: email,
-              keycheckHex: keycheckHex,
-              password: password,
-              verifierHex: v);
-        },
-        onMkRestored: (mk) => ref.read(mkSessionProvider).setMk(mk),
-        onDone: () => Navigator.of(context).pop(),
-      );
+  /// D6 wiring: shared wizard construction (recover_flow.dart) — same entry
+  /// as UnlockScreen «Забыли пароль?».
+  RecoverScreen _recoverScreen() => recoverFlow(ref,
+      serverUrl: _serverUrl,
+      email: _email.text.trim().toLowerCase(),
+      onDone: () => Navigator.of(context).pop());
 
   String _serverUrl() {
     final t = _server.text.trim();
@@ -75,7 +65,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       await Navigator.of(context).pushReplacement(
           MaterialPageRoute(builder: (_) => const UnlockScreen()));
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      debugPrint('login failed: $e'); // raw goes to logs, user gets mapped text
+      if (mounted) setState(() => _error = userError(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }

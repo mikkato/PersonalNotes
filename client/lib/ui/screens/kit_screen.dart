@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../crypto/kit.dart';
+import '../user_error.dart';
 
 /// Recovery Kit screen (RECOVERY_KIT_DESIGN D6).
 ///
@@ -46,7 +47,8 @@ class _KitScreenState extends State<KitScreen> {
       if (!mounted) return;
       setState(() => _kit = kit);
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      debugPrint('kit generate failed: $e');
+      if (mounted) setState(() => _error = userError(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -58,7 +60,10 @@ class _KitScreenState extends State<KitScreen> {
     try {
       await widget.exportFile(kit.fileBytes);
     } catch (e) {
-      if (mounted) setState(() => _error = 'не удалось сохранить файл: $e');
+      debugPrint('kit export failed: $e');
+      if (mounted) {
+        setState(() => _error = 'не удалось сохранить файл: ${userError(e)}');
+      }
     }
   }
 
@@ -107,7 +112,7 @@ class _KitScreenState extends State<KitScreen> {
         Navigator.of(context).pop();
       },
       child: Scaffold(
-        appBar: AppBar(title: const Text('Recovery Kit')),
+        appBar: AppBar(title: const Text('Комплект восстановления')),
         body: SafeArea(
           child: ListView(
             padding: const EdgeInsets.all(16),
@@ -144,6 +149,11 @@ class _KitScreenState extends State<KitScreen> {
                   key: Key('kit-last-chance'),
                   style: TextStyle(fontWeight: FontWeight.bold),
                 ),
+                const SizedBox(height: 4),
+                // NIT (UX-11): copy affordance must be discoverable
+                const Text('Коснитесь кода, чтобы скопировать',
+                    key: Key('kit-copy-hint'),
+                    style: TextStyle(fontSize: 12)),
                 const SizedBox(height: 12),
                 // all 12 codes in one non-lazy list: every code widget exists
                 // in the tree (scroll, not laziness, is how you see them all)
@@ -156,6 +166,7 @@ class _KitScreenState extends State<KitScreen> {
                       InkWell(
                         key: Key('kit-code-$i'),
                         onTap: () {
+                          HapticFeedback.selectionClick();
                           Clipboard.setData(ClipboardData(text: kit.codes[i]));
                           ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
@@ -165,10 +176,30 @@ class _KitScreenState extends State<KitScreen> {
                         },
                         child: Padding(
                           padding: const EdgeInsets.symmetric(vertical: 6),
-                          child: Text(
-                            '${i + 1}.  ${kit.codes[i]}',
-                            style: const TextStyle(
-                                fontFamily: 'monospace', fontSize: 13),
+                          // MAJOR (UX-5): real monospace (pubspec RobotoMono);
+                          // number column + Expanded code, 13sp / height 1.4
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 28,
+                                child: Text(
+                                  '${i + 1}.',
+                                  style: const TextStyle(
+                                      fontFamily: 'RobotoMono',
+                                      fontSize: 13,
+                                      height: 1.4),
+                                ),
+                              ),
+                              Expanded(
+                                child: Text(
+                                  kit.codes[i],
+                                  style: const TextStyle(
+                                      fontFamily: 'RobotoMono',
+                                      fontSize: 13,
+                                      height: 1.4),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),

@@ -3,7 +3,7 @@
  * Kept out of main.ts so it stays unit-testable with a fetch stub.
  */
 import { ApiClient } from './api';
-import { SyncClient, verifierHex, KDF_PARAMS, downloadRecoveryKit } from './sync';
+import { SyncClient, verifierHex, KDF_PARAMS } from './sync';
 import { SyncStore, memStore, STATE_KEY, type KVStore } from './store';
 import type { SyncReport } from './sync';
 
@@ -19,8 +19,10 @@ export interface AppSession {
   login(email: string, password: string): Promise<void>;
   /** Recovery-kit path (§1): MK from kit hex while the refresh session lives. */
   loginWithMasterKey(email: string, masterKeyHex: string): Promise<void>;
-  register(params: { inviteCode: string; email: string; password: string }): Promise<void>;
+  register(params: { inviteCode: string; email: string; password: string; kitFp?: string }): Promise<void>;
   logout(): Promise<void>;
+  /** One-shot honest notice after register (no kit minted per D1); cleared on read. */
+  readonly pendingNotice: string | null;
   /** Online cycle: push queue → pull → push. Safe to call while offline (no-op). */
   syncNow(): Promise<SyncReport | null>;
   /** Editor save path: seal + mark dirty + queue flush; pushes if online. */
@@ -36,6 +38,7 @@ export function createSession(
   store.load();
   let client: SyncClient | null = null;
   let syncing: Promise<SyncReport | null> | null = null;
+  let pendingNotice: string | null = null;
 
   const status = (synced: boolean, conflicts = 0) =>
     cb.onStatus({
@@ -50,6 +53,12 @@ export function createSession(
     store,
     get client() {
       return client;
+    },
+
+    get pendingNotice() {
+      const n = pendingNotice;
+      pendingNotice = null; // one-shot: cleared on read
+      return n;
     },
 
     async login(email, password) {
@@ -69,18 +78,26 @@ export function createSession(
       void session.syncNow().catch((e) => cb.onError?.(e));
     },
 
-    async register({ inviteCode, email, password }) {
+    async register({ inviteCode, email, password, kitFp }) {
       // E2EE handshake identical to pncore: verifier = hex(Argon2id(pw, KDF_SALT)),
-      // MK never leaves the device; recovery kit downloaded by the user (§1).
+      // MK never leaves the device. No kit file is minted or downloaded here
+      // (D1 bans the legacy plaintext-MK .pnrecovery.json): if no kitFp is
+      // supplied, the server keeps kit_fp = NULL and the honest notice below
+      // tells the user to create the kit in the mobile app.
       await api.register({
         inviteCode,
         email,
         password,
         kdfParams: { ...KDF_PARAMS },
         verifier: verifierHex(email, password),
+        ...(kitFp ? { kitFp } : {}),
       });
       client = new SyncClient(api, store, email, password);
-      downloadRecoveryKit(client.recoveryKit(), email);
+      if (!kitFp) {
+        pendingNotice =
+          'Recovery Kit не создан: создайте его в мобильном приложении, ' +
+          'без него забытый пароль = потеря заметок';
+      }
       status(false);
       void session.syncNow().catch((e) => cb.onError?.(e));
     },

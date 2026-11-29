@@ -8,11 +8,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pncore/pncore.dart' as core;
 import 'package:re_editor/re_editor.dart';
 import 'package:re_highlight/languages/markdown.dart';
+import 'package:re_highlight/styles/atom-one-dark.dart';
 import 'package:re_highlight/styles/atom-one-light.dart';
 
 import '../../db/dao.dart';
 import '../../state/providers.dart';
 import '../../sync/orchestrator.dart';
+import '../../strings.dart';
 import '../widgets/tag_chips.dart';
 import 'history_screen.dart';
 
@@ -79,7 +81,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
           id: r.id, kind: r.kind, envelopeB64: r.bodyEnvelopeB64,
           openMeta: jsonDecode(r.openMeta) as Map, version: r.version,
           syncedVersion: r.syncedVersion, updatedAt: r.updatedAt,
-          dirty: r.dirty, title: 'untitled', text: '', meta: const {});
+          dirty: r.dirty, title: kUntitled, text: '', meta: const {});
       }
     }
     if (!mounted) return;
@@ -155,6 +157,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
     final row = _row;
+    // MAJOR (UX-6): highlight theme follows brightness — atomOneLight on a
+    // dark canvas was unreadable; re_highlight ships both styles.
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final cs = Theme.of(context).colorScheme;
     final conflict = row != null &&
         (row.text.contains('<<<<<<< PersonalNotes local') ||
             row.meta['conflict'] != null);
@@ -229,12 +235,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                       style: CodeEditorStyle(
                         fontSize: 15,
                         fontFamily: 'monospace',
+                        textColor: cs.onSurface,
+                        cursorColor: cs.primary,
+                        backgroundColor: cs.surface,
                         codeTheme: CodeHighlightTheme(
                           languages: {
                             'markdown':
                                 CodeHighlightThemeMode(mode: langMarkdown)
                           },
-                          theme: atomOneLightTheme,
+                          theme: dark ? atomOneDarkTheme : atomOneLightTheme,
                         ),
                       ),
                     ),

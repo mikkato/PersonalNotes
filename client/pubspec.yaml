@@ -48,6 +48,7 @@ dependencies:
   # Dismissible — two directional actions with partial swipe + auto-close)
   flutter_slidable: ^5.2.0
   archive: ^4.7.1
+  file_picker: ^8.3.7
 
 dev_dependencies:
   flutter_test:
@@ -67,3 +68,9 @@ dependency_overrides:
 
 flutter:
   uses-material-design: true
+  # MAJOR (UX-5): real monospace for recovery codes — 'monospace' did not
+  # resolve without a pubspec font. Roboto Mono Regular (OFL, google/fonts).
+  fonts:
+    - family: RobotoMono
+      fonts:
+        - asset: assets/fonts/RobotoMono-Regular.ttf

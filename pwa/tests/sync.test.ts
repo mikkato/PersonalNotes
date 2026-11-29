@@ -372,13 +372,26 @@ describe('E2EE handshake helpers', () => {
     expect(verifierHex).toBeTypeOf('function');
   });
 
-  it('recoveryKit matches §1 shape', () => {
-    const kit = sync.recoveryKit() as Record<string, unknown>;
-    expect(kit.v).toBe(1);
-    expect(kit.email).toBe('test@example.com');
-    expect(kit.kdf).toEqual({ alg: 'argon2id', m: 65536, t: 3, p: 1 });
-    expect(String(kit.masterKeyHex)).toMatch(/^[0-9a-f]{64}$/);
-    expect(kit.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+  it('no legacy plaintext kit: recoveryKit()/downloadRecoveryKit removed (D1 ban)', async () => {
+    // Frozen contract docs/RECOVERY_KIT_DESIGN.md D1/D3: a .pnrecovery.json
+    // with plaintext masterKeyHex is BANNED («никогда не генерируется»).
+    expect((sync as unknown as Record<string, unknown>).recoveryKit).toBeUndefined();
+    const mod = (await import('../src/lib/sync')) as Record<string, unknown>;
+    expect(mod.downloadRecoveryKit).toBeUndefined();
+  });
+
+  it('register omits kitFp unless provided; includes it verbatim when present (D3)', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const fetchMock = (async (_url: string | URL, init?: RequestInit) => {
+      bodies.push((init?.body ? JSON.parse(String(init.body)) : {}) as Record<string, unknown>);
+      return mkRes(200, { access: 'a', refresh: null, user: { id: 1, email: 'a@b.c', role: 'user' } });
+    }) as typeof fetch;
+    const api2 = new ApiClient({ baseUrl: '', fetchImpl: fetchMock, secureStore: memStore(), hintStore: memStore() });
+    await api2.register({ inviteCode: 'i', email: 'a@b.c', password: 'p' });
+    expect('kitFp' in bodies[0]!).toBe(false); // null kitFp → server keeps kit_fp NULL (honest)
+    const fp = 'ab'.repeat(16);
+    await api2.register({ inviteCode: 'i', email: 'a@b.c', password: 'p', kitFp: fp });
+    expect(bodies[1]!.kitFp).toBe(fp);
   });
 
   it('merge is used consistently: sealed→unsealed round trip feeds merge unchanged', () => {

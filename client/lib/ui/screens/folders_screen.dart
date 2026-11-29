@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../db/dao.dart';
 import '../../state/providers.dart';
 
 /// Folder CRUD + counters (design §6).
@@ -24,6 +25,51 @@ class _FoldersScreenState extends ConsumerState<FoldersScreen> {
       .notes
       .where((n) => !n.deleted && n.folderId == folderId)
       .length;
+
+  /// MAJOR (UX-7): long-press no longer deletes silently — menu + confirm.
+  Future<void> _menu(NoteRow f) async {
+    final action = await showMenu<String>(
+      context: context,
+      position: const RelativeRect.fromLTRB(16, 0, 0, 0),
+      items: [
+        PopupMenuItem(
+            value: 'rename',
+            key: const Key('folder-menu-rename'),
+            child: const Text('Переименовать')),
+        PopupMenuItem(
+            value: 'delete',
+            key: const Key('folder-menu-delete'),
+            child: Text('Удалить',
+                style: TextStyle(color: Theme.of(context).colorScheme.error))),
+      ],
+    );
+    if (action == 'rename') {
+      final name = await _prompt(context, 'Переименовать', initial: f.title);
+      if (name != null && name.trim().isNotEmpty) {
+        await ref.read(foldersProvider.notifier).rename(f.id, name.trim());
+      }
+    } else if (action == 'delete') {
+      if (!context.mounted) return;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          key: const Key('folder-delete-confirm'),
+          title: const Text('Удалить папку?'),
+          content: Text('Папка «${f.title}» будет удалена. '
+              'Заметки останутся без папки.'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Отмена')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Удалить')),
+          ],
+        ),
+      );
+      if (ok == true) await ref.read(foldersProvider.notifier).remove(f.id);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -59,9 +105,7 @@ class _FoldersScreenState extends ConsumerState<FoldersScreen> {
                   }
                 },
               ),
-              onLongPress: () async {
-                await ref.read(foldersProvider.notifier).remove(f.id);
-              },
+              onLongPress: () => _menu(f),
             ),
         ],
       ),

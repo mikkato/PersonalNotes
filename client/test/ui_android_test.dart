@@ -248,8 +248,33 @@ void main() {
 
   testWidgets('list has restorationId for scroll restore (§5.3)',
       (tester) async {
+    // UX-4: an empty list now renders the empty-state, so seed one row to
+    // keep asserting on the real CustomScrollView.
+    await seed(dao, '01REST000000000000000000R1', 'Для restoration');
     await pumpList(tester);
     final svc = tester.widget<CustomScrollView>(find.byKey(Key('notes-list')));
     expect(svc.restorationId, 'noteList');
+  });
+
+  // ---------- UX-4: empty states ----------
+  testWidgets('empty list shows «Заметок пока нет» with hint',
+      (tester) async {
+    await pumpList(tester); // no notes seeded
+    expect(find.byKey(Key('notes-empty')), findsOneWidget);
+    expect(find.text('Заметок пока нет'), findsOneWidget);
+    expect(find.text('Нажмите ✎, чтобы создать первую'), findsOneWidget);
+  });
+
+  testWidgets('empty search shows «Ничего не найдено» + reset filters',
+      (tester) async {
+    await seed(dao, '01FILT000000000000000000F1', 'Что-то');
+    await pumpList(tester);
+    await tester.enterText(find.byKey(Key('search-field')), 'йцукен-нет');
+    await tester.pumpAndSettle();
+    expect(find.text('Ничего не найдено'), findsOneWidget);
+    await tester.tap(find.byKey(Key('empty-reset-filters')));
+    await tester.pumpAndSettle();
+    // filters reset: the seeded note row is back in the tree
+    expect(find.byKey(Key('note-01FILT000000000000000000F1')), findsOneWidget);
   });
 }

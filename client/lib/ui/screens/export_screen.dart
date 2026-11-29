@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../export/archive.dart';
 import '../../state/providers.dart';
+import '../user_error.dart';
 
 /// «Экспорт и архив» (local plaintext snapshots): JSON snapshot, Markdown
 /// tree, and the combined .pnzip via share sheet. The screen must warn that
@@ -79,7 +80,14 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
           key: const Key('export-snackbar'),
           content: Text('Экспортировано заметок: ${md.length} → $name')));
     } catch (e) {
-      if (mounted) setState(() => _error = 'Экспорт не удался: $e');
+      debugPrint('export failed: $e');
+      if (mounted) {
+        // StateError here is local ("нужна разблокировка") — actionable text
+        // survives; anything else goes through the transport mapper.
+        setState(() => _error = e is StateError
+            ? 'Экспорт не удался: ${e.message}'
+            : 'Экспорт не удался: ${userError(e)}');
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }

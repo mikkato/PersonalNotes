@@ -15,9 +15,11 @@ abstract final class AppTheme {
     final scheme =
         ColorScheme.fromSeed(seedColor: seed).copyWith(
       primary: const Color(0xFF2F6FED),
-      error: const Color(0xFFD64545),
+      // MINOR (UX-8): contrast tokens bumped per UI_ANDROID_BEST_PRACTICES
+      // re-audit — onSurfaceVariant ≥4.5:1 on canvas, error AA in light.
+      error: const Color(0xFFC93B3B),
       onSurface: const Color(0xFF1C1C1E),
-      onSurfaceVariant: const Color(0xFF8E8E93),
+      onSurfaceVariant: const Color(0xFF6E6E73),
       outlineVariant: const Color(0xFFE2E2DF),
       surfaceContainerLow: const Color(0xFFFFFFFF),
       surfaceContainerHigh: const Color(0xFFFFFFFF),
@@ -36,7 +38,8 @@ abstract final class AppTheme {
       primary: const Color(0xFF5B8DEF),
       error: const Color(0xFFE06C6C),
       onSurface: const Color(0xFFE6E6E9), // text cap — never #FFFFFF
-      onSurfaceVariant: const Color(0xFF71717A),
+      // MINOR (UX-8): lifted so secondary text clears 4.5:1 on #17171A.
+      onSurfaceVariant: const Color(0xFF808089),
       outlineVariant: const Color(0xFF2E2E34),
       surfaceContainerLow: const Color(0xFF1E1E22),
       surfaceContainerHigh: const Color(0xFF26262B),

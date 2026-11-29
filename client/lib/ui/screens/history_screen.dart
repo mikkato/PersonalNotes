@@ -4,6 +4,7 @@ import 'package:pncore/pncore.dart' as core;
 
 import '../../state/providers.dart';
 import '../../state/api_provider.dart';
+import '../user_error.dart';
 
 /// History (design §6): revisions list from the API, line-diff vs current,
 /// Revert → POST /revert (If-Match as PUT).
@@ -30,7 +31,8 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
       final revs = await ref.read(apiClientProvider).revisions(widget.noteId);
       if (mounted) setState(() => _revisions = revs);
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      debugPrint('history load failed: $e');
+      if (mounted) setState(() => _error = userError(e));
     }
   }
 
@@ -51,9 +53,10 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
       ref.read(orchestratorProvider).syncNow();
       Navigator.pop(context);
     } catch (e) {
+      debugPrint('revert failed: $e');
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Ошибка: $e')));
+            .showSnackBar(SnackBar(content: Text(userError(e))));
       }
     }
   }
@@ -63,10 +66,26 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('История')),
       body: _error != null
-          ? Center(child: Text('Нет сети / сервер недоступен:\n$_error'))
+          ? Center(child: Text(_error!))
           : _revisions == null
               ? const Center(child: CircularProgressIndicator())
-              : ListView.builder(
+              : _revisions!.isEmpty
+                  ? const Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.history, size: 48),
+                          SizedBox(height: 12),
+                          Text('Версий пока нет',
+                              key: Key('history-empty'),
+                              style: TextStyle(fontWeight: FontWeight.w600)),
+                          SizedBox(height: 4),
+                          Text('Изменения появятся после синхронизации',
+                              style: TextStyle(fontSize: 13)),
+                        ],
+                      ),
+                    )
+                  : ListView.builder(
                   itemCount: _revisions!.length,
                   itemBuilder: (context, i) {
                     final rev = _revisions![i];

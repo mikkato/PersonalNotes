@@ -2,7 +2,7 @@
  * session.ts wiring: login gates the client, offline saves encrypt + queue and
  * drain on sync; recovery-kit path rebuilds the client from MK hex (§1).
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { createSession } from '../src/lib/session';
 import { memStore, type KVStore } from '../src/lib/store';
 import { unsealNote, bytesToHex } from '../src/lib/crypto';
@@ -73,5 +73,53 @@ describe('session wiring', () => {
   it('without access token syncNow is a no-op (offline-safe)', async () => {
     const s = createSession({ baseUrl: '', kv: memStore(), fetchImpl: fakeFetch([]) }, { onStatus: () => undefined });
     expect(await s.syncNow()).toBeNull();
+  });
+
+  // D1/D3: the PWA never mints the legacy plaintext-MK .pnrecovery.json.
+  it('register downloads NO kit file and sets the honest one-shot notice', { timeout: 120_000 }, async () => {
+    const created: Element[] = [];
+    const clickSpy = vi.fn();
+    const origCreate = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string, ...rest) => {
+      const el = origCreate(tag as keyof HTMLElementTagNameMap, ...rest);
+      if (tag.toLowerCase() === 'a') {
+        el.click = clickSpy;
+        created.push(el);
+      }
+      return el;
+    });
+    // jsdom may not implement createObjectURL at all — plant it, then spy.
+    const U = URL as unknown as { createObjectURL?: (b: Blob) => string };
+    if (typeof U.createObjectURL !== 'function') U.createObjectURL = () => 'blob:unset';
+    const objectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fake');
+    try {
+      const bodies: Record<string, unknown>[] = [];
+      const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
+        const u = new URL(String(url), 'http://t');
+        if (u.pathname === '/api/auth/register') {
+          bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+          return res(200, LOGIN_RESP);
+        }
+        if (u.pathname === '/api/sync/changes') return res(200, { changes: [], nextCursor: 0 });
+        return res(404, { error: 'no route' });
+      }) as typeof fetch;
+      const s = createSession({ baseUrl: '', kv: memStore(), fetchImpl }, { onStatus: () => undefined });
+      await s.register({ inviteCode: 'inv', email: 'a@b.c', password: 'pw' });
+      // no legacy kit download: no anchor, no click, no object URL
+      expect(created).toHaveLength(0);
+      expect(clickSpy).not.toHaveBeenCalled();
+      expect(objectUrlSpy).not.toHaveBeenCalled();
+      // register body must NOT carry kitFp (kit_fp stays NULL on the server)
+      expect('kitFp' in bodies[0]!).toBe(false);
+      // honest notice, exactly one-shot
+      expect(s.pendingNotice).toBe(
+        'Recovery Kit не создан: создайте его в мобильном приложении, без него забытый пароль = потеря заметок',
+      );
+      expect(s.pendingNotice).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.mocked(document.createElement).mockRestore?.();
+      vi.restoreAllMocks();
+    }
   });
 });

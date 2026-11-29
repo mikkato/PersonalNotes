@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../state/providers.dart';
 import '../../sync/orchestrator.dart';
+import '../user_error.dart';
 import 'export_screen.dart';
 
 /// Settings (design §6): theme light/dark/AMOLED, font size, line length,
@@ -96,10 +97,12 @@ class SettingsScreen extends ConsumerWidget {
             title: const Text('Синхронизация'),
             subtitle: Text('фаза: ${sync.phase}, курсор: ${sync.cursor}, '
                 'dirty: ${sync.dirtyCount}'
-                '${sync.error != null ? ', ошибка: ${sync.error}' : ''}'),
+                // MAJOR (UX-1): orchestrator stores raw stringified errors —
+                // map to friendly RU before showing.
+                '${sync.error != null ? ', ошибка: ${userError(sync.error!)}' : ''}'),
             trailing: TextButton(
                 onPressed: () => ref.read(orchestratorProvider).syncNow(),
-                child: const Text('Синхр.')),
+                child: const Text('Синхронизировать')),
           ),
           const Divider(),
           ListTile(

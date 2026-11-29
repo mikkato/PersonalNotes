@@ -1,0 +1,53 @@
+/// MAJOR (UX): raw exception strings ('$e') must never reach the user. This
+/// mapper collapses transport/HTTP failures into short RU formulations; the
+/// raw error goes to debugPrint at the call site for diagnostics.
+///
+/// D6 invariant preserved: recovery crypto failures keep their own single
+/// no-oracle text inside the recover flow — this mapper is for transport/API
+/// errors only.
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:dio/dio.dart';
+import 'package:pncore/pncore.dart' as core;
+
+const String kNetworkError = 'Сервер недоступен, проверьте сеть';
+const String kAuthError = 'Неверный email или пароль';
+const String kRateLimited = 'Слишком много попыток, подождите';
+const String kSessionExpired = 'Сессия истекла, разблокируйте заново';
+const String kGenericError = 'Не получилось, попробуйте ещё раз';
+
+String userError(Object e) {
+  if (e is DioException) {
+    switch (e.type) {
+      case DioExceptionType.connectionError:
+      case DioExceptionType.connectionTimeout:
+      case DioExceptionType.sendTimeout:
+      case DioExceptionType.receiveTimeout:
+        return kNetworkError;
+      case DioExceptionType.badResponse:
+        return _byStatus(e.response?.statusCode);
+      default:
+        return kGenericError;
+    }
+  }
+  if (e is core.HttpError) return _byStatus(e.statusCode);
+  if (e is SocketException) return kNetworkError;
+  if (e is TimeoutException) return kNetworkError;
+  // orchestrator stores stringified errors ('unauthorized', '500', '$e')
+  if (e is String) {
+    if (e == 'unauthorized') return kSessionExpired;
+    final code = int.tryParse(e);
+    if (code != null) return _byStatus(code);
+  }
+  return kGenericError;
+}
+
+String _byStatus(int? code) => switch (code) {
+      401 => kAuthError,
+      403 => kSessionExpired,
+      429 => kRateLimited,
+      _ => kGenericError,
+    };

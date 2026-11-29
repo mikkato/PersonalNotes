@@ -73,6 +73,11 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
     final pinned = all.where((n) => n.pinned).toList();
     final rest = all.where((n) => !n.pinned).toList();
 
+    // MAJOR (UX-4): empty state — first-run vs filtered-no-results variants
+    final filtering = notifier.query.isNotEmpty ||
+        notifier.tagFilter.isNotEmpty ||
+        notifier.folderFilter != null;
+
     Widget row(NoteRow n) => NoteRowTile(
           key: ValueKey('tile-${n.id}'),
           note: n,
@@ -145,8 +150,28 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
       ),
       body: loading
           ? const Center(child: CircularProgressIndicator())
-          // SlidableAutoCloseBehavior: one open swipe at a time (FROZEN §2.2)
-          : SlidableAutoCloseBehavior(
+          : all.isEmpty
+              ? (filtering
+                  ? EmptyStateWidget(
+                      keyValue: const Key('notes-empty'),
+                      icon: Icons.search_off,
+                      title: 'Ничего не найдено',
+                      subtitle: 'Измените поиск или фильтры',
+                      actionLabel: 'Сбросить фильтры',
+                      onAction: () {
+                        _searchCtl.clear();
+                        notifier.setQuery('');
+                        notifier.setTagFilter({});
+                        notifier.setFolderFilter(null);
+                      },
+                    )
+                  : EmptyStateWidget(
+                      keyValue: const Key('notes-empty'),
+                      icon: Icons.note_add_outlined,
+                      title: 'Заметок пока нет',
+                      subtitle: 'Нажмите ✎, чтобы создать первую'))
+              // SlidableAutoCloseBehavior: one open swipe at a time (FROZEN §2.2)
+              : SlidableAutoCloseBehavior(
               child: CustomScrollView(
                 key: const Key('notes-list'),
                 // brief §5.3: scroll position survives process death
@@ -391,6 +416,58 @@ class NoteRowTile extends StatelessWidget {
   static String _metaDate(String iso) {
     final d = DateTime.tryParse(iso);
     return d == null ? '' : _dateFmt.format(d.toLocal());
+  }
+}
+
+/// MAJOR (UX-4): shared empty-state block — icon + headline + hint +
+/// optional action (e.g. «Сбросить фильтры»).
+class EmptyStateWidget extends StatelessWidget {
+  final Key keyValue;
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+  const EmptyStateWidget({
+    super.key,
+    required this.keyValue,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    this.actionLabel,
+    this.onAction,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 56, color: cs.onSurfaceVariant),
+            const SizedBox(height: 16),
+            Text(title,
+                key: keyValue,
+                style: const TextStyle(
+                    fontSize: 16, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 4),
+            Text(subtitle,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
+            if (actionLabel != null) ...[
+              const SizedBox(height: 16),
+              FilledButton.tonal(
+                  key: const Key('empty-reset-filters'),
+                  onPressed: onAction,
+                  child: Text(actionLabel!)),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 }
 
