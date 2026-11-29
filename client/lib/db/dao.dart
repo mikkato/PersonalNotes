@@ -204,6 +204,23 @@ class Dao {
         ..where((t) => t.id.equals(id)))
       .write(ItemsCompanion(dirty: Value(dirty)));
 
+  /// v1.2 ФИЧА 5: переезд на другой сервер — вся локальная база выгружается
+  /// заново: items dirty=true (ghost-строки НЕ трогаем — база для merge),
+  /// курсор сбрасывается в 0 (meta-ключ DriftSyncStore).
+  Future<void> markAllDirtyAndResetCursor() => db.transaction(() async {
+        await db.customUpdate('UPDATE items SET dirty = 1');
+        await metaSet('cursor', '0');
+      });
+
+  /// v1.2 ФИЧА 7: полная зачистка локальных данных (items/ghosts/FTS).
+  /// Логины, MK (secure storage) и настройки НЕ трогаем.
+  Future<void> wipeAllLocal() => db.transaction(() async {
+        await db.delete(db.items).go();
+        await db.delete(db.ghosts).go();
+        await db.customStatement('DELETE FROM items_fts');
+        await metaSet('cursor', '0');
+      });
+
   Future<List<String>> dirtyIds() async {
     final q = db.select(db.items)..where((t) => t.dirty.equals(true));
     final rows = await q.get();

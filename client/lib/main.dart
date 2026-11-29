@@ -139,7 +139,12 @@ class _RootGateState extends ConsumerState<RootGate>
         // offline boot: orchestrator rotates on demand
       }
     }
-    return restored ? 'shell' : 'unlock';
+    // v1.2 «автоблокировка»: приложение заблокировано ВСЕГДА, кроме
+    // разблокированной сессии — при каждом старте показываем UnlockScreen
+    // (пароль или палец/PIN). restore() выше по-прежнему поднимает MK для
+    // фоновых путей; UnlockScreen при наличии mk_unlock сразу предлагает
+    // биометрию как основной путь.
+    return 'unlock';
   }
 
   @override

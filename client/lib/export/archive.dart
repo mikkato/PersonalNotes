@@ -162,6 +162,38 @@ Uint8List mdArchive(Map<String, Uint8List> md) {
   return Uint8List.fromList(ZipEncoder().encode(a));
 }
 
+/// Parse a JSON snapshot back into records (v1.2 ФИЧА 6 — импорт).
+/// Формат = exportJsonSnapshot (version==1); любое отклонение — FormatException
+/// («Файл не похож на снимок PersonalNotes» маппит UI).
+List<ExportRecord> parseSnapshot(String src) {
+  late final dynamic raw;
+  try {
+    raw = jsonDecode(src);
+  } catch (_) {
+    throw const FormatException('not-json');
+  }
+  if (raw is! Map || raw['version'] != 1 || raw['items'] is! List) {
+    throw const FormatException('not-a-snapshot');
+  }
+  final out = <ExportRecord>[];
+  for (final e in raw['items'] as List) {
+    if (e is! Map || e['id'] is! String || e['kind'] is! String) continue;
+    out.add(ExportRecord(
+      id: e['id'] as String,
+      kind: e['kind'] as String,
+      text: e['text'] as String?,
+      meta: e['meta'] is Map ? Map.from(e['meta'] as Map) : null,
+      openMeta: e['openMeta'] is Map ? Map.from(e['openMeta'] as Map) : const {},
+      name: e['name'] as String?,
+      index: e['index'] is int ? e['index'] as int : 0,
+      version: e['version'] is int ? e['version'] as int : 0,
+      dirty: e['dirty'] == true,
+      updatedAt: e['updatedAt'] as String? ?? '',
+    ));
+  }
+  return out;
+}
+
 /// Decrypt DB rows into export records (note: unsealNote; tag/folder:
 /// unsealTagFolder). Undecryptable rows keep text=null (schema parity with
 /// pncore export, which marks them).

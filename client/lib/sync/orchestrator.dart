@@ -10,6 +10,8 @@ import 'package:pncore/pncore.dart' as core;
 import '../crypto/session.dart';
 import '../db/dao.dart';
 import '../db/database.dart';
+import '../export/archive.dart';
+import 'counting_transport.dart';
 import 'io_transport.dart';
 import 'store.dart';
 
@@ -26,13 +28,19 @@ class SyncStatus {
   /// pncore change: push() never throws on 2nd-409, it reports here).
   final int conflictedCount;
   final DateTime? lastSyncAt;
+
+  /// v1.2 ФИЧА 4: байты канонического JSON последнего цикла (up/down).
+  final int bytesUp;
+  final int bytesDown;
   const SyncStatus(
       {this.phase = 'idle',
       this.error,
       this.cursor = 0,
       this.dirtyCount = 0,
       this.conflictedCount = 0,
-      this.lastSyncAt});
+      this.lastSyncAt,
+      this.bytesUp = 0,
+      this.bytesDown = 0});
 
   SyncStatus copyWith(
           {String? phase,
@@ -40,14 +48,18 @@ class SyncStatus {
           int? cursor,
           int? dirtyCount,
           int? conflictedCount,
-          DateTime? lastSyncAt}) =>
+          DateTime? lastSyncAt,
+          int? bytesUp,
+          int? bytesDown}) =>
       SyncStatus(
           phase: phase ?? this.phase,
           error: error,
           cursor: cursor ?? this.cursor,
           dirtyCount: dirtyCount ?? this.dirtyCount,
           conflictedCount: conflictedCount ?? this.conflictedCount,
-          lastSyncAt: lastSyncAt ?? this.lastSyncAt);
+          lastSyncAt: lastSyncAt ?? this.lastSyncAt,
+          bytesUp: bytesUp ?? this.bytesUp,
+          bytesDown: bytesDown ?? this.bytesDown);
 }
 
 /// Riverpod actor (design §4): one Mutex per sync cycle; syncNow = push→pull→push2
@@ -72,6 +84,9 @@ class SyncOrchestrator {
   Completer<void>? _mutex;
   bool _again = false;
   Timer? _debounce;
+
+  /// v1.2 ФИЧА 4: счётчик байт текущего цикла (пересоздаётся в _client()).
+  CountingTransport? _counting;
 
   /// GAP-2: connectivity stream subscription + last-known connectivity edge.
   StreamSubscription<List<ConnectivityResult>>? _connSub;
@@ -127,8 +142,13 @@ class SyncOrchestrator {
     if (token == null && rotateToken != null) {
       token = await rotateToken!();
     }
-    final c = core.SyncClient(url, em,
-        pat: token, transport: transportFactory(url));
+    // v1.2 ФИЧА 4: каждый цикл получает свой CountingTransport (bytesUp/
+    // bytesDown = байты ПОСЛЕДНЕГО цикла; CountingTransport.totalUp/Down —
+    // накопитель сессии, читается прямо из класса в UI).
+    final counting = CountingTransport(transportFactory(url));
+    _counting = counting;
+    final c =
+        core.SyncClient(url, em, pat: token, transport: counting);
     c.setMk(mk);
     await store.hydrate(c);
     store.attach(c); // MINOR-3: per-page commit txn (cursor+items atomic)
@@ -211,7 +231,9 @@ class SyncOrchestrator {
           cursor: c.cursor,
           dirtyCount: dirty,
           conflictedCount: conflicted,
-          lastSyncAt: DateTime.now()));
+          lastSyncAt: DateTime.now(),
+          bytesUp: _counting?.up ?? 0,
+          bytesDown: _counting?.down ?? 0));
     } on core.HttpError catch (e) {
       // (D) push/pull mutate `c` in place before throwing (acked items,
       // merged conflicts, per-page pull) — persist that partial progress.
@@ -370,7 +392,81 @@ class SyncOrchestrator {
     scheduleSoon();
   }
 
+  /// v1.2 ФИЧА 6: импорт записей из JSON-снимка (parseSnapshot). Тот же путь
+  /// записи что saveNote: envelope + openMeta + dirty=true → sync унесёт на
+  /// сервер. Неизвестный kind или text==null (note без текста) — пропуск.
+  /// Возвращает (импортировано, новых, обновлено, пропущено).
+  Future<({int imported, int added, int updated, int skipped})>
+      importRecords(List<ExportRecord> records) async {
+    final mk = session.mk;
+    if (mk == null) {
+      throw StateError('нужна разблокировка (MK)');
+    }
+    var added = 0, updated = 0, skipped = 0;
+    for (final r in records) {
+      final existing = await (db.select(db.items)
+            ..where((t) => t.id.equals(r.id)))
+          .getSingleOrNull();
+      String env;
+      Map meta;
+      String text;
+      if (r.kind == 'note') {
+        if (r.text == null || r.meta == null) {
+          skipped++;
+          continue;
+        }
+        meta = Map.from(r.meta!);
+        text = r.text!;
+        env = core.sealNote(r.id, mk, text, meta);
+      } else if (r.kind == 'tag' || r.kind == 'folder') {
+        meta = {
+          if (r.meta != null) ...Map.from(r.meta!),
+          'name': r.name ?? '',
+          'index': r.index ?? 0,
+        };
+        text = '';
+        env = core.sealTagFolder(r.id, mk,
+            {'name': r.name ?? '', 'index': r.index ?? 0}, meta);
+      } else {
+        skipped++;
+        continue;
+      }
+      await dao.upsertDecrypted(
+        id: r.id,
+        kind: r.kind,
+        envelopeB64: env,
+        openMeta: Map.from(r.openMeta),
+        version: (existing?.version ?? 0) + 1,
+        syncedVersion: existing?.syncedVersion ?? 0,
+        updatedAt: core.nowIso(),
+        dirty: true,
+        text: text,
+        meta: meta,
+      );
+      existing == null ? added++ : updated++;
+    }
+    if (added + updated > 0) scheduleSoon();
+    return (
+      imported: added + updated,
+      added: added,
+      updated: updated,
+      skipped: skipped
+    );
+  }
+
   void _emit(SyncStatus s) {
+    // v1.2 ФИЧА 4: любой emit несёт байты текущего цикла (0 если транспорт
+    // ещё не строился — например connectivity-gate до _client()).
+    // ПОЛНАЯ реконструкция, не copyWith: copyWith штатно затирает error.
+    s = SyncStatus(
+        phase: s.phase,
+        error: s.error,
+        cursor: s.cursor,
+        dirtyCount: s.dirtyCount,
+        conflictedCount: s.conflictedCount,
+        lastSyncAt: s.lastSyncAt,
+        bytesUp: _counting?.up ?? 0,
+        bytesDown: _counting?.down ?? 0);
     _status = s;
     _statusCtl.add(s);
   }
