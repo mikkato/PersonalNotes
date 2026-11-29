@@ -72,6 +72,17 @@ class PersonalNotesApp extends ConsumerWidget {
         GlobalCupertinoLocalizations.delegate,
       ],
       themeMode: themeMode,
+      // v1.4: ползунок «Размер шрифта» из настроек реально управляет текстом
+      // всего приложения (75–150%, шаг 25%)
+      builder: (context, child) {
+        final mq = MediaQuery.maybeOf(context);
+        return MediaQuery(
+          data: (mq ?? const MediaQueryData()).copyWith(
+              textScaler:
+                  TextScaler.linear(ref.watch(settingsProvider).fontScale)),
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       restorationScopeId: 'pn',
       // M3 ThemeSeed 0xFF2F6FED — token table in lib/theme/app_theme.dart
       // (docs/UI_ANDROID_BEST_PRACTICES.md §1.4, FROZEN).

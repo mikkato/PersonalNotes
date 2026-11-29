@@ -256,7 +256,7 @@ void main() {
     addTearDown(container.dispose);
     await tester.pumpWidget(UncontrolledProviderScope(
         container: container,
-        child: MaterialApp(home: EditorScreen(noteId: nid))));
+        child: MaterialApp(home: EditorScreen(noteId: nid, startEditing: true))));
     await tester.pumpAndSettle();
     final ctl = tester.widget<CodeEditor>(find.byType(CodeEditor)).controller!;
     // real-time zone: dispose-time fire-and-forget drift write must actually

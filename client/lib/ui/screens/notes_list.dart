@@ -19,7 +19,11 @@ const double kSectionHeaderHeight = 32;
 class NotesListScreen extends ConsumerStatefulWidget {
   final String? selectedId;
   final void Function(String id) onSelect;
-  const NotesListScreen({super.key, this.selectedId, required this.onSelect});
+  /// v1.4: open straight in edit mode (pencil in the row). Falls back to
+  /// onSelect when null (e.g. wide panes where editing is inline anyway).
+  final void Function(String id)? onEdit;
+  const NotesListScreen(
+      {super.key, this.selectedId, required this.onSelect, this.onEdit});
 
   @override
   ConsumerState<NotesListScreen> createState() => _NotesListScreenState();
@@ -95,6 +99,7 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
           selected: widget.selectedId == n.id,
           previewLines: previewLines,
           onTap: () => widget.onSelect(n.id),
+          onEdit: widget.onEdit == null ? null : () => widget.onEdit!(n.id),
           onPin: () => _togglePin(n),
           onTrash: () => _trashWithUndo(n),
         );
@@ -302,6 +307,7 @@ class NoteRowTile extends StatelessWidget {
   final bool selected;
   final int previewLines;
   final VoidCallback onTap;
+  final VoidCallback? onEdit;
   final VoidCallback onPin;
   final VoidCallback onTrash;
   const NoteRowTile({
@@ -311,6 +317,7 @@ class NoteRowTile extends StatelessWidget {
     required this.selected,
     required this.previewLines,
     required this.onTap,
+    this.onEdit,
     required this.onPin,
     required this.onTrash,
   });
@@ -387,7 +394,10 @@ class NoteRowTile extends StatelessWidget {
             child: Padding(
               padding:
                   const EdgeInsets.symmetric(horizontal: kGutter, vertical: 8),
-              child: Column(
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -454,6 +464,24 @@ class NoteRowTile extends StatelessWidget {
                         ],
                       ],
                     ),
+                  ),
+                ],
+                    ),
+                  ),
+                  // v1.4: карандаш (правка) и корзина прямо в строке —
+                  // свайп остаётся, но больше не единственный путь
+                  if (onEdit != null)
+                    IconButton(
+                      key: Key('row-edit-${note.id}'),
+                      icon: const Icon(Icons.edit_outlined, size: 20),
+                      tooltip: 'Редактировать',
+                      onPressed: onEdit,
+                    ),
+                  IconButton(
+                    key: Key('row-trash-${note.id}'),
+                    icon: const Icon(Icons.delete_outline, size: 20),
+                    tooltip: 'В корзину',
+                    onPressed: onTrash,
                   ),
                 ],
               ),

@@ -295,24 +295,44 @@ class SettingsScreen extends ConsumerWidget {
           const Padding(
               padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
               child: Text('Тема', style: TextStyle(fontWeight: FontWeight.bold))),
+          // v1.4: тема — только пиктограммы (текст убран по ТЗ волны)
           SegmentedButton<String>(
             key: const Key('theme-selector'),
             segments: const [
-              ButtonSegment(value: 'system', label: Text('Системная')),
-              ButtonSegment(value: 'light', label: Text('Светлая')),
-              ButtonSegment(value: 'dark', label: Text('Тёмная')),
-              ButtonSegment(value: 'amoled', label: Text('AMOLED')),
+              ButtonSegment(
+                  value: 'system',
+                  icon: Icon(Icons.brightness_auto),
+                  tooltip: 'Системная'),
+              ButtonSegment(
+                  value: 'light',
+                  icon: Icon(Icons.light_mode_outlined),
+                  tooltip: 'Светлая'),
+              ButtonSegment(
+                  value: 'dark',
+                  icon: Icon(Icons.dark_mode_outlined),
+                  tooltip: 'Тёмная'),
+              ButtonSegment(
+                  value: 'amoled',
+                  icon: Icon(Icons.contrast),
+                  tooltip: 'AMOLED'),
             ],
             selected: {s.theme},
             onSelectionChanged: (sel) =>
                 notifier.set(s.copyWith(theme: sel.first)),
           ),
-          SwitchListTile(
-              title: const Text('Размер шрифта'),
-              subtitle: Text('${(s.fontScale * 100).round()}%'),
-              value: s.fontScale > 1.0,
-              onChanged: (v) =>
-                  notifier.set(s.copyWith(fontScale: v ? 1.2 : 1.0))),
+          // v1.4: размер шрифта — слайдер с шагом 25%: 75 / 100 / 125 / 150
+          ListTile(
+            key: const Key('font-scale-slider'),
+            title: Text('Размер шрифта — ${(s.fontScale * 100).round()}%'),
+            subtitle: Slider(
+              min: 0.75,
+              max: 1.5,
+              divisions: 3,
+              value: s.fontScale.clamp(0.75, 1.5),
+              label: '${(s.fontScale * 100).round()}%',
+              onChanged: (v) => notifier.set(s.copyWith(fontScale: v)),
+            ),
+          ),
           ListTile(
             title: const Text('Длина строки'),
             subtitle: Slider(
