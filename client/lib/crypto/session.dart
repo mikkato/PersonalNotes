@@ -148,6 +148,14 @@ class MkSession {
     } catch (_) {}
   }
 
+  /// v1.3: access-токен получил 401 — выбрасываем его (in-memory в вызывающем
+  /// слое и здесь в хранилище), чтобы ensureAccessToken пошёл по refresh.
+  Future<void> invalidateAccessToken() async {
+    try {
+      await _remove(_accessKey);
+    } catch (_) {}
+  }
+
   /// BLOCKER-1: ensures a live access token before any authenticated call.
   /// Uses in-memory [current] first, then persisted access, then rotates the
   /// refresh token via POST /api/auth/refresh. Returns null if unauthenticated.

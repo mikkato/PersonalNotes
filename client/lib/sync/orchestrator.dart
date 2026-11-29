@@ -11,6 +11,7 @@ import '../crypto/session.dart';
 import '../db/dao.dart';
 import '../db/database.dart';
 import '../export/archive.dart';
+import '../util/applog.dart';
 import 'counting_transport.dart';
 import 'io_transport.dart';
 import 'store.dart';
@@ -74,6 +75,11 @@ class SyncOrchestrator {
   final Future<String?> Function() accessToken;
   final Future<void> Function() onTokenExpired;
 
+  /// v1.3: access-токен получил 401 — вызывающий слой обязан выбросить его
+  /// из своей памяти (StateProvider), иначе ensureAccessToken вернёт труп
+  /// как `current` и refresh никогда не спросится.
+  final void Function()? onAccessStale;
+
   /// BLOCKER-1: rotates the refresh token when the in-memory/persisted access
   /// is missing (injectable post for tests).
   final Future<String?> Function()? rotateToken;
@@ -87,6 +93,9 @@ class SyncOrchestrator {
 
   /// v1.2 ФИЧА 4: счётчик байт текущего цикла (пересоздаётся в _client()).
   CountingTransport? _counting;
+
+  /// v1.3: один ретрай с ротацией refresh на цикл syncNow() при 401.
+  bool? _retriedAfter401;
 
   /// GAP-2: connectivity stream subscription + last-known connectivity edge.
   StreamSubscription<List<ConnectivityResult>>? _connSub;
@@ -109,6 +118,7 @@ class SyncOrchestrator {
     required this.email,
     required this.accessToken,
     required this.onTokenExpired,
+    this.onAccessStale,
     this.rotateToken,
     this.transportFactory = _defaultTransport,
     Future<List<ConnectivityResult>> Function()? checkConnectivity,
@@ -163,6 +173,7 @@ class SyncOrchestrator {
   }
 
   Future<void> syncNow() async {
+    _retriedAfter401 = false; // v1.3: один ретрай refresh на цикл
     // GAP-2: cheap offline gate — skip a doomed round-trip when the OS says
     // there is no connectivity at all (badge the UI instead). Best-effort:
     // plugin missing/errors (desktop/tests) => fall through and try anyway.
@@ -226,6 +237,13 @@ class SyncOrchestrator {
       // AND via the additive conflictedCount for status display.
       final conflicted = _reportConflicted(res);
       final dirty = (await dao.dirtyIds()).length;
+      final rep = res is Map ? res['push'] : null;
+      final pull = res is Map ? res['pull'] : null;
+      AppLog.i('sync',
+          'ок: курсор ${c.cursor}, dirty $dirty, конфликтов $conflicted'
+          '${rep is Map ? ', pushed ${(rep['pushed'] as List?)?.length ?? 0}/merged ${(rep['merged'] as List?)?.length ?? 0}' : ''}'
+          '${pull is Map ? ', получено ${(pull['applied'] as List?)?.length ?? pull['count'] ?? 0}' : ''}'
+          ' · байты ↑${_counting?.up ?? 0} ↓${_counting?.down ?? 0}');
       _emit(SyncStatus(
           phase: 'idle',
           cursor: c.cursor,
@@ -241,6 +259,25 @@ class SyncOrchestrator {
       // GAP-3: dirtyCount always computed from the dao, even on error.
       final dirty = (await dao.dirtyIds()).length;
       if (e.statusCode == 401) {
+        // v1.3: access-токен протух — это НОРМАЛЬНО (TTL 15 мин). Сначала
+        // тихая ротация refresh + один ретрай; лок только если refresh тоже
+        // отвергнут (тогда честное «сессия истекла»).
+        AppLog.i('sync', 'HTTP 401 — пробую ротацию refresh-токена');
+        try {
+          await session.invalidateAccessToken();
+        } catch (_) {}
+        onAccessStale?.call();
+        _retriedAfter401 ??= false;
+        if (!_retriedAfter401! && rotateToken != null) {
+          _retriedAfter401 = true;
+          final t = await rotateToken!();
+          if (t != null) {
+            AppLog.i('sync', 'refresh принят — повторяю цикл синка');
+            await _runOnce();
+            return;
+          }
+        }
+        AppLog.i('sync', 'refresh отвергнут — требую разблокировку');
         await onTokenExpired();
         _emit(_status.copyWith(
             phase: 'error', error: 'unauthorized', dirtyCount: dirty));

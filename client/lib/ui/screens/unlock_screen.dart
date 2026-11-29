@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,7 @@ import '../../crypto/kit.dart';
 import '../../crypto/session.dart';
 import '../../state/api_provider.dart';
 import '../../state/providers.dart';
+import '../../util/applog.dart';
 import '../recover_flow.dart';
 import '../shell.dart';
 import '../user_error.dart';
@@ -17,7 +19,10 @@ import 'kit_screen.dart';
 /// Unlock: password → mkFromPassword in isolate (compute), spinner
 /// «Это займёт ~10 секунд» (design D3/§6).
 class UnlockScreen extends ConsumerStatefulWidget {
-  const UnlockScreen({super.key});
+  const UnlockScreen({super.key, this.autoChallenge = true});
+
+  /// v1.3: показывать системный челлендж сразу при открытии гейта.
+  final bool autoChallenge;
 
   @override
   ConsumerState<UnlockScreen> createState() => _UnlockScreenState();
@@ -42,6 +47,22 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
     ref.read(daoProvider).metaGet('server_url').then((v) {
       if (mounted && v is String && v.isNotEmpty) _serverUrl = v;
     });
+    // v1.3: включённая биометрия = при старте СРАЗУ просим палец/PIN (без
+    // тапа по кнопке). Отказ/ошибка — остаёмся на форме с паролем (он и так
+    // под кнопкой). Только Android: на тест-хостах плагина нет, а авточеллендж
+    // ломал бы widget-тесты (тот же паттерн, что connectivity-гейт).
+    if (Platform.isAndroid && widget.autoChallenge) {
+      Future.microtask(() async {
+        if (!mounted || _busy) return;
+        if (await ref.read(daoProvider).metaGet('biometric_unlock') != '1') {
+          return;
+        }
+        if (!mounted) return;
+        if (!await ref.read(biometricUnlockProvider).deviceSupported()) return;
+        if (!mounted) return;
+        _unlockBiometric();
+      });
+    }
   }
 
   @override
@@ -79,6 +100,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       }
       await _finishUnlock(email);
     } catch (e) {
+      AppLog.i('unlock', 'пароль не подошёл');
       _shake.forward(from: 0);
       if (mounted) setState(() => _error = 'Не удалось разблокировать');
     } finally {
@@ -108,10 +130,12 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
         return;
       }
       await session.setMk(mk);
+      AppLog.i('unlock', 'разблокировка пальцем/PIN — успех');
       final email = ref.read(emailProvider);
       if (email == null) return;
       await _finishUnlock(email, biometric: true);
     } catch (e) {
+      AppLog.i('unlock', 'палец/PIN не прошёл — нужен пароль');
       _shake.forward(from: 0);
       if (mounted) setState(() => _error = userError(e));
     } finally {
@@ -123,6 +147,8 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
   /// (+ first-unlock kit offer on the password path only — the biometric
   /// path never re-derives from the password, so kit nagging stays on pw).
   Future<void> _finishUnlock(String email, {bool biometric = false}) async {
+    AppLog.i('unlock',
+        biometric ? 'сессия открыта (биометрия)' : 'сессия открыта (пароль)');
     if (!mounted) return;
     await ref.read(notesProvider.notifier).refresh();
     if (!mounted) return;

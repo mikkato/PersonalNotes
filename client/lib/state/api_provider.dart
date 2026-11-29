@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../api/client.dart';
+import '../../util/applog.dart';
 import '../../state/providers.dart';
 
 /// BLOCKER-1: one and only access-token holder is accessTokenProvider in
@@ -43,6 +44,7 @@ Future<void> mountAuth(WidgetRef ref, String baseUrl, String email,
         ref.read(lockedProvider.notifier).state = true,
   );
   final res = await client.login(email, password, deviceName);
+  AppLog.i('auth', 'логин на сервер принят (device: $deviceName)');
   final access = res['access'] as String?;
   if (access == null) {
     throw StateError('login response missing access token');
@@ -65,6 +67,7 @@ Future<({String access, String? refresh})> loginProbe(
   final client = ApiClient(
       baseUrl: url, accessToken: () async => null, refreshToken: () async => null);
   final res = await client.login(email, password, deviceName);
+  AppLog.i('auth', 'логин на сервер принят (device: $deviceName)');
   final access = res['access'] as String?;
   if (access == null) {
     throw StateError('login response missing access token');

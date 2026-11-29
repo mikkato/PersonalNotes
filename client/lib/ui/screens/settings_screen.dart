@@ -11,7 +11,9 @@ import '../../state/providers.dart';
 import '../../sync/counting_transport.dart';
 import '../../sync/orchestrator.dart';
 import '../../sync/ping.dart';
+import '../../util/applog.dart';
 import '../user_error.dart';
+import 'log_viewer_screen.dart';
 import 'export_screen.dart';
 
 /// v1.2 ФИЧА 7: двухшаговое подтверждение зачистки — предупреждение + ручной
@@ -85,11 +87,14 @@ class BiometricUnlockTile extends ConsumerWidget {
         }
         await session.storeBiometricMk(mk);
         await dao.metaSet('biometric_unlock', '1');
+        AppLog.i('biometric', 'тумблер включён (челлендж пройден)');
       } else {
         await dao.metaDelete('biometric_unlock');
         await session.wipeBiometricMk();
+        AppLog.i('biometric', 'тумблер выключён');
       }
     } catch (e) {
+      AppLog.i('biometric', 'тумблер: челлендж не пройден — без изменений');
       debugPrint('biometric toggle failed: $e');
       if (context.mounted) {
         ScaffoldMessenger.of(context)
@@ -129,7 +134,8 @@ class BiometricUnlockTile extends ConsumerWidget {
 /// subtitle и SnackBar. ping инъективный для тестов.
 class ConnectionTestTile extends ConsumerStatefulWidget {
   const ConnectionTestTile({super.key, this.ping = pingServer});
-  final Future<({int ms, int status})> Function(String url) ping;
+  final Future<({int ms, int status})> Function(String url,
+      {String? token}) ping;
 
   @override
   ConsumerState<ConnectionTestTile> createState() => _ConnectionTestTileState();
@@ -148,13 +154,34 @@ class _ConnectionTestTileState extends ConsumerState<ConnectionTestTile> {
     try {
       final stored = await ref.read(daoProvider).metaGet('server_url');
       final String url = stored ?? ref.read(serverUrlProvider);
-      final r = await widget.ping(url);
-      msg = r.status < 400 || r.status == 401 || r.status == 403
-          ? 'Сервер доступен, ${r.ms} мс'
-              '${r.status == 401 ? ' (требуется вход)' : ''}'
-          : 'Сервер ответил ${r.status}';
+      // v1.3: пробуем живой токен (in-memory → stored → refresh). С ним
+      // ответ 200 = «сессия активна, синхронизация возможна» вместо
+      // пугающего «требуется вход» на заведомо авторизованном клиенте.
+      final session = ref.read(mkSessionProvider);
+      String? token = ref.read(accessTokenProvider) ?? await session.accessToken();
+      if (token == null || token.isEmpty) {
+        try {
+          token = await session.ensureAccessToken(url, httpPostJson);
+        } catch (_) {
+          token = null; // ротация недоступна (нет сети/плагина) — честный пинг без токена
+        }
+        if (token != null) {
+          ref.read(accessTokenProvider.notifier).state = token;
+        }
+      }
+      final r = await widget.ping(url, token: token);
+      AppLog.i('net', 'тест соединения: HTTP ${r.status} за ${r.ms} мс'
+          '${token != null ? " (с токеном)" : " (без токена)"}');
+      msg = switch (r.status) {
+        < 400 => 'Сервер доступен, ${r.ms} мс — сессия активна, синхронизация возможна',
+        401 => 'Сервер доступен, ${r.ms} мс — нет живой сессии, '
+            'разблокируйте/approve вход заново',
+        403 => 'Сервер доступен, ${r.ms} мс — доступ запрещён (403)',
+        _ => 'Сервер ответил ${r.status}',
+      };
     } catch (e) {
       debugPrint('connection test failed: $e');
+      AppLog.i('net', 'тест соединения: недоступен — $e');
       msg = 'Сервер недоступен: ${userError(e)}';
     }
     if (!mounted) return;
@@ -358,6 +385,16 @@ class SettingsScreen extends ConsumerWidget {
           const BiometricUnlockTile(),
           const Divider(),
           ListTile(
+            key: const Key('log-viewer-entry'),
+            title: const Text('Журнал процессов'),
+            subtitle:
+                const Text('что делало приложение; сохранение в файл'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => const LogViewerScreen())),
+          ),
+          const Divider(),
+          ListTile(
             key: const Key('export-archive-entry'),
             title: const Text('Экспорт и архив'),
             subtitle: const Text('JSON / Markdown / .zip — открытым текстом'),
@@ -399,6 +436,8 @@ class SettingsScreen extends ConsumerWidget {
               }
               final r =
                   await ref.read(orchestratorProvider).importRecords(records);
+              AppLog.i('import',
+                  'импорт JSON: +${r.added} новых, ~${r.updated} обновлено, пропущено ${r.skipped}');
               await ref.read(notesProvider.notifier).refresh();
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -424,6 +463,7 @@ class SettingsScreen extends ConsumerWidget {
               final email = await ref.read(daoProvider).metaGet('email');
               if (email == null) return;
               try {
+                AppLog.i('migration', 'переезд на $url — проверяю креды');
                 await migrateServer(
                     newUrl: url,
                     email: email,
@@ -435,6 +475,7 @@ class SettingsScreen extends ConsumerWidget {
                         ref.read(accessTokenProvider.notifier).state = a);
               } catch (e) {
                 debugPrint('migrate failed: $e');
+                AppLog.i('migration', 'переезд отменён: новый сервер отверг креды/сеть');
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
                       key: Key('migrate-snackbar'),
@@ -466,6 +507,7 @@ class SettingsScreen extends ConsumerWidget {
                   builder: (c) => _WipeDialog(key: Key('wipe-dialog')));
               if (ok != true || !context.mounted) return;
               await ref.read(daoProvider).wipeAllLocal();
+              AppLog.i('wipe', 'локальная база очищена (заметки/корзина/FTS; ключи целы)');
               await ref.read(notesProvider.notifier).refresh();
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -487,6 +529,7 @@ class SettingsScreen extends ConsumerWidget {
               // go too, and both biometric providers must re-read it so the
               // UnlockScreen button cannot resurrect from cached state.
               await ref.read(mkSessionProvider).clearAll();
+              AppLog.i('auth', 'выход — локальные ключи удалены');
               await ref.read(daoProvider).metaDelete('biometric_unlock');
               ref.invalidate(biometricEnabledProvider);
               ref.invalidate(canBiometricUnlockProvider);
