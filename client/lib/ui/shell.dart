@@ -9,6 +9,7 @@ import 'screens/notes_list.dart';
 import 'screens/settings_screen.dart';
 import 'screens/tags_screen.dart';
 import 'screens/trash_screen.dart';
+import 'screens/unlock_screen.dart';
 
 /// 3-pane shell (design §6): ≥600dp → NavigationRail + list + editor;
 /// narrow (<600dp) → list with back-stack navigation to editor.
@@ -45,11 +46,31 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
     // trigger (b): resume from paused (design §4)
     if (state == AppLifecycleState.resumed) {
       ref.read(orchestratorProvider).syncNow();
+      return;
     }
+    // v1.2 «автоблокировка»: любое ≠ resumed (paused/hidden/inactive), кроме
+    // detached — роняем MK из памяти и закрываем витрину. RootGate слушает
+    // lockedProvider и пушит UnlockScreen; pn.mk в secure storage остаётся
+    // (фоновый WorkManager-синк не ломается).
+    if (state == AppLifecycleState.detached) return;
+    ref.read(mkSessionProvider).lockInMemory();
+    ref.read(lockedProvider.notifier).state = true;
   }
 
   @override
   Widget build(BuildContext context) {
+    // v1.2 ФИЧА 2: после первого разблокирования RootGate уже выбросил себя
+    // из стека (pushAndRemoveUntil) — витрину закрываем отсюда, иначе на
+    // locked=true не осталось бы слушателя.
+    ref.listen<bool>(lockedProvider, (_, locked) {
+      if (!locked || !mounted) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        Navigator.of(context).pushAndRemoveUntil(
+            MaterialPageRoute(builder: (_) => const UnlockScreen()),
+            (_) => false);
+      });
+    });
     final wide = MediaQuery.sizeOf(context).width >= 600;
     final body = switch (_rail) {
       1 => const TrashScreen(),
@@ -69,7 +90,21 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
         ),
     };
     if (!wide) {
+      // v1.2 ФИЧА 1: на телефоне раньше не было пути в Настройки (rail только
+      // в широком ответвлении) — верхний AppBar с шестерёнкой ведёт туда.
       return Scaffold(
+        appBar: AppBar(
+          title: const Text('PersonalNotes'),
+          actions: [
+            IconButton(
+              key: const Key('settings-entry'),
+              icon: const Icon(Icons.settings_outlined),
+              tooltip: 'Настройки',
+              onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => const SettingsScreen())),
+            ),
+          ],
+        ),
         body: body,
         floatingActionButton: _rail == 0
             ? FloatingActionButton(

@@ -120,6 +120,13 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  // v1.2: Settings стал длиннее (тест соединения, импорт, переезд, зачистка)
+  // — биометрический tile теперь загибается за нижний край ListView (ленивая
+  // прокрутка): ensureVisible падает «No element», нужен scrollUntilVisible.
+  Future<void> _revealBio(WidgetTester tester) => tester.scrollUntilVisible(
+      find.byKey(const Key('biometric-unlock-tile')), 200,
+      scrollable: find.byType(Scrollable).first);
+
   // ---------- unlock screen ----------
 
   testWidgets('flag + bytes => biometric button visible', (tester) async {
@@ -201,7 +208,7 @@ void main() {
   testWidgets('enable: prompts auth, saves mk_unlock + flag', (tester) async {
     session.mkOverrideForTest(_mk); // Settings is behind the gate: session live
     await pumpSettings(tester);
-    await tester.ensureVisible(find.byKey(const Key('biometric-unlock-tile')));
+    await _revealBio(tester);
     await tester.tap(find.byKey(const Key('biometric-unlock-tile')));
     await tester.pumpAndSettle();
     expect(auth.authCall, isNotNull, reason: 'enable requires a challenge');
@@ -214,7 +221,7 @@ void main() {
     await dao.metaSet('biometric_unlock', '1');
     mem['mk_unlock'] = _hex(_mk);
     await pumpSettings(tester);
-    await tester.ensureVisible(find.byKey(const Key('biometric-unlock-tile')));
+    await _revealBio(tester);
     await tester.tap(find.byKey(const Key('biometric-unlock-tile')));
     await tester.pumpAndSettle();
     expect(auth.authCall, isNotNull, reason: 'disable also prompts');
@@ -227,7 +234,7 @@ void main() {
     session.mkOverrideForTest(_mk);
     auth.authOk = false;
     await pumpSettings(tester);
-    await tester.ensureVisible(find.byKey(const Key('biometric-unlock-tile')));
+    await _revealBio(tester);
     await tester.tap(find.byKey(const Key('biometric-unlock-tile')));
     await tester.pumpAndSettle();
     expect(mem.containsKey('mk_unlock'), isFalse);
@@ -239,6 +246,7 @@ void main() {
       (tester) async {
     auth.deviceSupported = false;
     await pumpSettings(tester);
+    await _revealBio(tester);
     expect(find.text('Устройство не поддерживает'), findsOneWidget);
     // rendered as a plain ListTile, never a switch (SwitchListTile is not a
     // ListTile subclass; the font-size switch has another title)

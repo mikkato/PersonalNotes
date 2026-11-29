@@ -1,11 +1,67 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../crypto/biometric_unlock.dart';
+import '../../export/archive.dart';
+import '../../state/migration.dart';
 import '../../state/providers.dart';
+import '../../sync/counting_transport.dart';
 import '../../sync/orchestrator.dart';
+import '../../sync/ping.dart';
 import '../user_error.dart';
 import 'export_screen.dart';
+
+/// v1.2 ФИЧА 7: двухшаговое подтверждение зачистки — предупреждение + ручной
+/// ввод слова ОЧИСТИТЬ (защита от случайного тапа).
+class _WipeDialog extends StatefulWidget {
+  const _WipeDialog({super.key});
+
+  @override
+  State<_WipeDialog> createState() => _WipeDialogState();
+}
+
+class _WipeDialogState extends State<_WipeDialog> {
+  final _ctl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Очистить локальную базу?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text('Все несохранённые изменения будут потеряны.'),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('wipe-confirm-field'),
+            controller: _ctl,
+            decoration: const InputDecoration(labelText: 'Введите ОЧИСТИТЬ'),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Отмена')),
+        FilledButton(
+            key: const Key('wipe-confirm'),
+            onPressed: _ctl.text.trim() == 'ОЧИСТИТЬ'
+                ? () => Navigator.pop(context, true)
+                : null,
+            child: const Text('Очистить')),
+      ],
+    );
+  }
+}
 
 /// Biometric / device-PIN opt-in tile (spec 6). Settings lives behind the
 /// gate, so the current session is already password-unlocked — mk_unlock is
@@ -66,6 +122,131 @@ class BiometricUnlockTile extends ConsumerWidget {
       onChanged: (v) => _toggle(context, ref, v),
     );
   }
+}
+
+/// v1.2 ФИЧА 3: «Проверить соединение» — GET /api/sync/changes без токена.
+/// 401 = сервер доступен, просто нужен вход (это успех). Результат — в
+/// subtitle и SnackBar. ping инъективный для тестов.
+class ConnectionTestTile extends ConsumerStatefulWidget {
+  const ConnectionTestTile({super.key, this.ping = pingServer});
+  final Future<({int ms, int status})> Function(String url) ping;
+
+  @override
+  ConsumerState<ConnectionTestTile> createState() => _ConnectionTestTileState();
+}
+
+class _ConnectionTestTileState extends ConsumerState<ConnectionTestTile> {
+  String? _result;
+  bool _busy = false;
+
+  Future<void> _test() async {
+    setState(() {
+      _busy = true;
+      _result = null;
+    });
+    String msg;
+    try {
+      final stored = await ref.read(daoProvider).metaGet('server_url');
+      final String url = stored ?? ref.read(serverUrlProvider);
+      final r = await widget.ping(url);
+      msg = r.status < 400 || r.status == 401 || r.status == 403
+          ? 'Сервер доступен, ${r.ms} мс'
+              '${r.status == 401 ? ' (требуется вход)' : ''}'
+          : 'Сервер ответил ${r.status}';
+    } catch (e) {
+      debugPrint('connection test failed: $e');
+      msg = 'Сервер недоступен: ${userError(e)}';
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _result = msg;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        key: const Key('connection-test-snack'), content: Text(msg)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      key: const Key('connection-test-tile'),
+      title: const Text('Проверить соединение'),
+      subtitle: Text(_result ?? 'GET /api/sync/changes — доступен ли сервер'),
+      trailing: _busy
+          ? const SizedBox(
+              width: 24, height: 24, child: CircularProgressIndicator())
+          : TextButton(
+              key: const Key('connection-test-run'),
+              onPressed: _test,
+              child: const Text('Тест')),
+    );
+  }
+}
+
+/// v1.2 ФИЧА 5: диалог переезда — новый URL + пароль (email НЕ меняется:
+/// MK = f(email, password), тот же пароль — тот же ключ).
+Future<String?> _migrateDialog(BuildContext context) {
+  final urlCtl = TextEditingController();
+  final pwCtl = TextEditingController();
+  String? err;
+  return showDialog<String>(
+    context: context,
+    builder: (c) => StatefulBuilder(
+      builder: (c, setDlg) => AlertDialog(
+        title: const Text('Переезд на другой сервер'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              key: const Key('migrate-url'),
+              controller: urlCtl,
+              keyboardType: TextInputType.url,
+              decoration: const InputDecoration(labelText: 'URL нового сервера'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              key: const Key('migrate-password'),
+              controller: pwCtl,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: 'Пароль'),
+            ),
+            const SizedBox(height: 8),
+            const Text('email остаётся: тот же пароль, тот же ключ',
+                style: TextStyle(fontSize: 12)),
+            if (err != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(err!,
+                    key: const Key('migrate-error'),
+                    style:
+                        TextStyle(color: Theme.of(c).colorScheme.error)),
+              ),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c), child: const Text('Отмена')),
+          FilledButton(
+              key: const Key('migrate-go'),
+              onPressed: () async {
+                final url = urlCtl.text.trim();
+                if (!url.startsWith('https://') &&
+                    !url.startsWith('http://')) {
+                  setDlg(() => err = 'URL должен начинаться с https://');
+                  return;
+                }
+                Navigator.pop(c, url);
+              },
+              child: const Text('Переехать')),
+        ],
+      ),
+    ),
+  ).then((url) {
+    final pw = pwCtl.text;
+    urlCtl.dispose();
+    pwCtl.dispose();
+    return url == null ? null : '$url\n$pw';
+  });
 }
 
 /// Settings (design §6): theme light/dark/AMOLED, font size, line length,
@@ -155,6 +336,8 @@ class SettingsScreen extends ConsumerWidget {
             },
           ),
           const Divider(),
+          const ConnectionTestTile(),
+          const Divider(),
           ListTile(
             title: const Text('Синхронизация'),
             subtitle: Text('фаза: ${sync.phase}, курсор: ${sync.cursor}, '
@@ -162,7 +345,11 @@ class SettingsScreen extends ConsumerWidget {
                 '${sync.conflictedCount > 0 ? ', конфликтов: ${sync.conflictedCount}' : ''}'
                 // MAJOR (UX-1): orchestrator stores raw stringified errors —
                 // map to friendly RU before showing.
-                '${sync.error != null ? ', ошибка: ${userError(sync.error!)}' : ''}'),
+                '${sync.error != null ? ', ошибка: ${userError(sync.error!)}' : ''}'
+                // v1.2 ФИЧА 4: байты последнего цикла + накопитель сессии.
+                ' · передано: ↑${formatBytes(sync.bytesUp)} ↓${formatBytes(sync.bytesDown)}'
+                ' (сессия ↑${formatBytes(CountingTransport.totalUp)}'
+                ' ↓${formatBytes(CountingTransport.totalDown)})'),
             trailing: TextButton(
                 onPressed: () => ref.read(orchestratorProvider).syncNow(),
                 child: const Text('Синхронизировать')),
@@ -177,6 +364,115 @@ class SettingsScreen extends ConsumerWidget {
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.of(context).push(MaterialPageRoute(
                 builder: (_) => const ExportScreen())),
+          ),
+          // v1.2 ФИЧА 6: импорт JSON-снимка (формат exportJsonSnapshot).
+          ListTile(
+            key: const Key('import-json-tile'),
+            title: const Text('Импорт из JSON-снимка'),
+            subtitle: const Text('файл PersonalNotes-export.json → локально, '
+                'потом уйдёт на сервер'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () async {
+              final result = await FilePicker.platform.pickFiles(
+                  type: FileType.custom, allowedExtensions: const ['json']);
+              final path = result?.files.single.path;
+              if (path == null || !context.mounted) return;
+              final mk = ref.read(mkSessionProvider).mk;
+              if (mk == null) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                    content: Text('Нужна разблокировка (пароль)')));
+                return;
+              }
+              String text;
+              List<ExportRecord> records;
+              try {
+                text = await File(path).readAsString();
+                records = parseSnapshot(text);
+              } catch (e) {
+                debugPrint('import parse failed: $e');
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                      key: Key('import-snackbar'),
+                      content: Text('Файл не похож на снимок PersonalNotes')));
+                }
+                return;
+              }
+              final r =
+                  await ref.read(orchestratorProvider).importRecords(records);
+              await ref.read(notesProvider.notifier).refresh();
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                    key: const Key('import-snackbar'),
+                    content: Text('Импортировано ${r.imported} '
+                        '(новых ${r.added}, обновлено ${r.updated}), '
+                        'пропущено ${r.skipped}')));
+              }
+            },
+          ),
+          const Divider(),
+          // v1.2 ФИЧА 5: переезд на другой сервер (email+пароль те же).
+          ListTile(
+            key: const Key('migrate-server-tile'),
+            title: const Text('Переезд на другой сервер'),
+            subtitle: const Text('email и пароль те же — ключ не меняется'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () async {
+              final combo = await _migrateDialog(context);
+              if (combo == null || !context.mounted) return;
+              final url = combo.split('\n').first;
+              final pw = combo.split('\n').skip(1).join('\n');
+              final email = await ref.read(daoProvider).metaGet('email');
+              if (email == null) return;
+              try {
+                await migrateServer(
+                    newUrl: url,
+                    email: email,
+                    password: pw,
+                    deviceName: ref.read(settingsProvider).deviceName,
+                    dao: ref.read(daoProvider),
+                    session: ref.read(mkSessionProvider),
+                    onAccess: (a) =>
+                        ref.read(accessTokenProvider.notifier).state = a);
+              } catch (e) {
+                debugPrint('migrate failed: $e');
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                      key: Key('migrate-snackbar'),
+                      content: Text(
+                          'Новый сервер отклонил креды: неверный пароль или '
+                          'сервер не знает этого пользователя')));
+                }
+                return;
+              }
+              ref.read(orchestratorProvider).syncNow();
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                    key: Key('migrate-snackbar'),
+                    content: Text('Сервер переключён, заметки выгружаются')));
+              }
+            },
+          ),
+          const Divider(),
+          // v1.2 ФИЧА 7: двухшаговая зачистка локальной БД (ввод ОЧИСТИТЬ).
+          ListTile(
+            key: const Key('wipe-db-tile'),
+            title: const Text('Очистить локальную базу'),
+            subtitle: const Text('заметки, корзина, поиск — логины и ключ '
+                'останутся; несохранённые изменения будут потеряны'),
+            textColor: Theme.of(context).colorScheme.error,
+            onTap: () async {
+              final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (c) => _WipeDialog(key: Key('wipe-dialog')));
+              if (ok != true || !context.mounted) return;
+              await ref.read(daoProvider).wipeAllLocal();
+              await ref.read(notesProvider.notifier).refresh();
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                    key: Key('wipe-snackbar'),
+                    content: Text('Локальная база очищена')));
+              }
+            },
           ),
           const Divider(),
           ListTile(

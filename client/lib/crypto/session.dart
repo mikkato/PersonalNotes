@@ -84,6 +84,11 @@ class MkSession {
   /// Test hook: inject MK in memory without secure storage.
   void mkOverrideForTest(Uint8List v) => _mk = v;
 
+  /// v1.2 «автоблокировка»: drop the in-memory MK only — pn.mk stays in
+  /// secure storage so the background WorkManager sync keeps working exactly
+  /// as before (frozen decision §4). The UI gate re-asks password/biometric.
+  void lockInMemory() => _mk = null;
+
   Future<void> setMk(Uint8List mk) async {
     _mk = mk;
     try {

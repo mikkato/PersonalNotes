@@ -55,6 +55,23 @@ Future<void> mountAuth(WidgetRef ref, String baseUrl, String email,
   }
 }
 
+/// v1.2 ФИЧА 5: переиспользуемая проба кредов на новом сервере (тот же
+/// POST /api/auth/login что mountAuth, но без привязки к WidgetRef — чтобы
+/// миграцию можно было тестировать). Возвращает access; 401 бросает
+/// core.HttpError(401) — «неверный пароль или сервер не знает этого
+/// пользователя» (сервер различать 401/404 не хочет намеренно).
+Future<({String access, String? refresh})> loginProbe(
+    String url, String email, String password, String deviceName) async {
+  final client = ApiClient(
+      baseUrl: url, accessToken: () async => null, refreshToken: () async => null);
+  final res = await client.login(email, password, deviceName);
+  final access = res['access'] as String?;
+  if (access == null) {
+    throw StateError('login response missing access token');
+  }
+  return (access: access, refresh: res['refresh'] as String?);
+}
+
 // ---------- recovery kit endpoints (RECOVERY_KIT_DESIGN D3/D4/D6) ----------
 // Thin wrappers over ApiClient so widgets/tests go through one provider graph.
 
