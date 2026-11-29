@@ -157,7 +157,7 @@ body {
   padding-inline: var(--sp-2);
 }
 .chip button { all: unset; cursor: pointer; padding: 2px; }
-.chip--reset { color: var(--accent); border-color: var(--accent); }
+.chip--reset { color: var(--accent-text); border-color: var(--accent-text); }
 
 /* SidebarNav treeview — §4.2 */
 .tree { padding: var(--sp-2) 0; }

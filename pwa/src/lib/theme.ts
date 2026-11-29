@@ -71,6 +71,21 @@ function apply(pref: ThemePreference, env: ThemeEnv): void {
   const resolved = resolveTheme(pref, prefersDark);
   env.root.setAttribute('data-theme', resolved);
   env.root.dataset.themePref = pref;
+  syncThemeColor(resolved);
+}
+
+/** Canvas-цвет каждой темы (tokens.css) — для meta[theme-color] в index.html. */
+const THEME_CANVAS: Record<ResolvedTheme, string> = {
+  light: '#f7f7f5',
+  dark: '#17171a',
+  amoled: '#000000',
+};
+
+/** Оверлей status-bar/адресной строки следует за resolved-темой. */
+export function syncThemeColor(resolved: ResolvedTheme): void {
+  if (typeof document === 'undefined') return;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', THEME_CANVAS[resolved] ?? THEME_CANVAS.light);
 }
 
 export function initTheme(env: ThemeEnv = defaultEnv()): ThemeController {

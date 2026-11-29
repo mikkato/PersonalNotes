@@ -266,15 +266,39 @@ const LWW_DEFAULTS: Record<string, unknown> = {
 };
 
 /**
- * §5.3 LWW by `updatedAt` (tie -> remote). Replicates pncore _lww LITERALLY:
- * it is called with the *meta* dicts, which carry no `updatedAt` key, so
- * both sides are "" and the tie-break (remote) always applies. The canonical
- * vectors (merge-09-meta-lww) pin this behaviour; any "fix" breaks interop.
+ * Structural equality for JSON values, matching pncore's Python `==`:
+ * objects compare key-wise regardless of insertion order, arrays are
+ * order-sensitive. Used by mergeOpenMeta so object/array values compare
+ * structurally, not by reference.
  */
-function lww(local: Meta, remote: Meta, field: string): unknown {
-  const lu = (local['updatedAt'] as string) ?? '';
-  const ru = (remote['updatedAt'] as string) ?? '';
-  const src = lu > ru ? local : remote; // equality -> remote
+function canonicalize(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(canonicalize);
+  if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(o).sort()) out[k] = canonicalize(o[k]);
+    return out;
+  }
+  return v;
+}
+
+function jsonEq(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    if (Array.isArray(a) !== Array.isArray(b)) return false;
+    return JSON.stringify(canonicalize(a)) === JSON.stringify(canonicalize(b));
+  }
+  return false;
+}
+
+/**
+ * §5.3 LWW by the SIDE `updatedAt` stamps (tie -> remote). The meta dicts
+ * never carry an updatedAt, so the side stamps passed here are the only
+ * sane comparison basis (matches pncore._lww after the §5.3 fix).
+ */
+function lww(local: Meta, remote: Meta, field: string,
+            localUpdated: string, remoteUpdated: string): unknown {
+  const src = localUpdated > remoteUpdated ? local : remote; // equality -> remote
   return field in src ? src[field] : LWW_DEFAULTS[field];
 }
 
@@ -295,10 +319,11 @@ export function merge(base: MergeSide, local: MergeSide, remote: MergeSide): Mer
     (lmeta.tags as string[]) ?? [],
     (rmeta.tags as string[]) ?? [],
   );
-  // §5.3: pncore calls _lww(bmeta, lmeta, rmeta, f) — meta dicts carry no
-  // updatedAt, so tie -> remote. Replicated literally (see lww doc above).
+  const lu0 = local.updatedAt ?? '';
+  const ru0 = remote.updatedAt ?? '';
+  // §5.3: LWW by the side updatedAt stamps (tie -> remote).
   for (const f of LWW_FIELDS) {
-    meta[f] = lww(lmeta, rmeta, f);
+    meta[f] = lww(lmeta, rmeta, f, lu0, ru0);
   }
 
   const ld = Boolean(lmeta.deleted);
@@ -349,18 +374,18 @@ export function mergeOpenMeta(
       delete out[k]; // full_remote: deleted on both sides
     } else if (!inL) {
       // locally absent: unchanged server value == base -> local deletion survives
-      if (k in b && b[k] === sv) delete out[k];
+      if (k in b && jsonEq(b[k], sv)) delete out[k];
       else out[k] = sv;
     } else if (!inS) {
       if (fullRemote && k in b) {
         // server (full snapshot) deleted the key: untouched local deletion
         // survives; a local edit over it -> local wins
-        if (lv === b[k]) delete out[k];
+        if (jsonEq(lv, b[k])) delete out[k];
         else out[k] = lv;
       } else {
         out[k] = lv; // server silent on key = no-change
       }
-    } else if (lv === sv || JSON.stringify(lv) === JSON.stringify(sv)) {
+    } else if (jsonEq(lv, sv)) {
       out[k] = lv;
     } else {
       out[k] = localTs > serverTs ? lv : sv;

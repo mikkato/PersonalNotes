@@ -4,6 +4,11 @@
    Auto theme resolution (set by src/lib/theme.ts): html[data-theme-pref="auto"]
    applies the dark semantic block when the OS prefers dark. */
 
+/* Global border-box — без него карточка 380px+padding переполняет 390px вьюпорт */
+*,
+*::before,
+*::after { box-sizing: border-box; }
+
 :root {
   /* spacing: 4px base */
   --sp-1: 4px;  --sp-2: 8px;  --sp-3: 12px; --sp-4: 16px;
@@ -12,7 +17,8 @@
   --w-nav: 240px; --w-list: 320px; --w-editor-measure: 72ch;
   --row-h: 68px; --row-h-compact: 36px; --tree-row-h: 32px; --chip-h: 24px;
   /* type scale (rem, 14px UI base) */
-  --font-ui: "Inter", system-ui, sans-serif;
+  /* Inter никогда не подключался (@font-face отсутствует) — честный system стек */
+  --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-editor: "Lora", Georgia, serif;      /* + mono-opt: "JetBrains Mono" */
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
   --fs-xs: 0.75rem; --fs-sm: 0.8125rem; --fs-base: 0.875rem;
@@ -32,17 +38,18 @@
 :root, [data-theme="light"] { color-scheme: light;
   --canvas:#f7f7f5; --surface:#ffffff; --surface-raised:#ffffff;
   --surface-sunken:#efefec; --selection:#d7e5fb;
-  --text-primary:#1c1c1e; --text-secondary:#5c5c63; --text-muted:#8e8e93;
+  --text-primary:#1c1c1e; --text-secondary:#5c5c63; --text-muted:#76767c;
   --border:#e2e2df; --border-strong:#c9c9c5;
-  --accent:#2f6fed; --on-accent:#ffffff; --danger:#d64545; --warn:#b7791f; --ok:#2e7d4f;
+  /* --danger #c13535 — AA на --canvas (--text-muted #76767c ≥4.5:1) */
+  --accent:#2f6fed; --accent-text:#2b63d8; --on-accent:#ffffff; --danger:#c13535; --warn:#b7791f; --ok:#2e7d4f;
 }
 /* dark */
 [data-theme="dark"] { color-scheme: dark;
   --canvas:#17171a; --surface:#1e1e22; --surface-raised:#26262b;
   --surface-sunken:#121215; --selection:#2b4a7a;
-  --text-primary:#e6e6e9; --text-secondary:#a3a3ab; --text-muted:#71717a;
+  --text-primary:#e6e6e9; --text-secondary:#a3a3ab; --text-muted:#85858e;
   --border:#2e2e34; --border-strong:#3d3d44;
-  --accent:#5b8def; --on-accent:#0d0d0f; --danger:#e06c6c; --warn:#d0a24f; --ok:#5cb87f;
+  --accent:#5b8def; --accent-text:#5b8def; --on-accent:#0d0d0f; --danger:#e06c6c; --warn:#d0a24f; --ok:#5cb87f;
 }
 /* AMOLED: dark + pure-black canvas; elevation = светлее, а не тень */
 [data-theme="amoled"] { color-scheme: dark;
@@ -50,7 +57,7 @@
   --surface-sunken:#000000; --selection:#24406b;
   --text-primary:#dedee2; --text-secondary:#9d9da5; --text-muted:#6b6b73;
   --border:#212126; --border-strong:#303036;
-  --accent:#5b8def; --on-accent:#000000; --danger:#e06c6c; --warn:#d0a24f; --ok:#5cb87f;
+  --accent:#5b8def; --accent-text:#5b8def; --on-accent:#000000; --danger:#e06c6c; --warn:#d0a24f; --ok:#5cb87f;
 }
 /* accent-override: 8 готовых значений в одну переменную */
 
@@ -59,8 +66,8 @@
   :root:not([data-theme]) { color-scheme: dark;
     --canvas:#17171a; --surface:#1e1e22; --surface-raised:#26262b;
     --surface-sunken:#121215; --selection:#2b4a7a;
-    --text-primary:#e6e6e9; --text-secondary:#a3a3ab; --text-muted:#71717a;
+    --text-primary:#e6e6e9; --text-secondary:#a3a3ab; --text-muted:#85858e;
     --border:#2e2e34; --border-strong:#3d3d44;
-    --accent:#5b8def; --on-accent:#0d0d0f; --danger:#e06c6c; --warn:#d0a24f; --ok:#5cb87f;
+    --accent:#5b8def; --accent-text:#5b8def; --on-accent:#0d0d0f; --danger:#e06c6c; --warn:#d0a24f; --ok:#5cb87f;
   }
 }

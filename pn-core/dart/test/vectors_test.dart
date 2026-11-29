@@ -79,6 +79,30 @@ void main() {
     }
   });
 
+  test('all openmeta vectors deep-equal expected', () {
+    final files = Directory(dir)
+        .listSync()
+        .whereType<File>()
+        .where((f) => f.path.contains('openmeta-') && f.path.endsWith('.json'))
+        .toList()
+      ..sort((a, b) => a.path.compareTo(b.path));
+    expect(files.length, greaterThanOrEqualTo(5),
+        reason: 'expected 5 openmeta vectors in $dir');
+    for (final f in files) {
+      final v = jsonDecode(f.readAsStringSync()) as Map;
+      final res = mergeOpenMeta(
+        Map<String, dynamic>.from(v['base'] as Map),
+        Map<String, dynamic>.from(v['local'] as Map),
+        Map<String, dynamic>.from(v['server'] as Map),
+        v['localTs'] as String,
+        v['serverTs'] as String,
+        fullRemote: v['fullRemote'] as bool,
+      );
+      expect(deepEq(res, v['expected']), isTrue,
+          reason: 'openmeta mismatch ${v['name']}: ${jsonEncode(res)} != ${jsonEncode(v['expected'])}');
+    }
+  });
+
   test('mk.json: MK hex byte-exact (slow Argon2, pure Dart)', () {
     final f = File('$dir/mk.json');
     final d = jsonDecode(f.readAsStringSync()) as Map;

@@ -70,6 +70,27 @@ class Ghost {
   Ghost(this.envelope, this.openMeta, this.version, this.updatedAt);
 }
 
+/// Structural (JSON) equality — mirrors Python `==` on parsed values, since
+/// Dart Map/List `==` is reference equality.
+bool _jsonEq(Object? a, Object? b) {
+  if (a is Map && b is Map) {
+    if (a.length != b.length) return false;
+    for (final k in a.keys) {
+      if (!b.containsKey(k) || !_jsonEq(a[k], b[k])) return false;
+    }
+    return true;
+  }
+  if (a is List && b is List) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!_jsonEq(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (a is Map || b is Map || a is List || b is List) return false;
+  return a == b;
+}
+
 /// B3.1 (PERF_RELIABILITY): поключевой LWW-мердж openMeta вместо
 /// `om = dict(server.openMeta)`, который тиранил локальные правки
 /// (sortKey/pinned/folderId) в конфликтном окне.
@@ -79,6 +100,7 @@ class Ghost {
 /// (tie -> server, как merge._lww). Ключ, удалённый ЛОКАЛЬНО и не тронутый
 /// сервером (сравнительно с base), остаётся удалённым. Отсутствие ключа на
 /// сервере НЕ считается удалением (порт merge_open_meta из sync.py).
+/// Сравнение значений — структурное (_jsonEq), как Python `==` в pncore.
 Map mergeOpenMeta(Map? base, Map? local, Map? server, String? localTs,
     String? serverTs,
     {bool fullRemote = false}) {
@@ -95,7 +117,7 @@ Map mergeOpenMeta(Map? base, Map? local, Map? server, String? localTs,
     } else if (!l.containsKey(k)) {
       // локально ключа нет: если сервер его не менял (== base) — это
       // локальное удаление, оно переживает; иначе сервер правит.
-      if (b.containsKey(k) && b[k] == sv) {
+      if (b.containsKey(k) && _jsonEq(b[k], sv)) {
         out.remove(k);
       } else {
         out[k] = sv;
@@ -104,7 +126,7 @@ Map mergeOpenMeta(Map? base, Map? local, Map? server, String? localTs,
       if (fullRemote && b.containsKey(k)) {
         // сервер (полный снимок) удалил ключ: нетронутое локально
         // удаление переживает; локальная правка поверх — лока wins.
-        if (lv == b[k]) {
+        if (_jsonEq(lv, b[k])) {
           out.remove(k);
         } else {
           out[k] = lv;
@@ -112,7 +134,7 @@ Map mergeOpenMeta(Map? base, Map? local, Map? server, String? localTs,
       } else {
         out[k] = lv; // сервер не прислал ключ = no-change, локальный живёт
       }
-    } else if (lv == sv) {
+    } else if (_jsonEq(lv, sv)) {
       out[k] = lv;
     } else {
       out[k] = (localTs ?? '').compareTo(serverTs ?? '') > 0 ? lv : sv;
