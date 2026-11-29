@@ -15,6 +15,7 @@ import 'screens/settings_screen.dart';
 import 'screens/tags_screen.dart';
 import 'screens/trash_screen.dart';
 import 'screens/unlock_screen.dart';
+import 'widgets/status_bar.dart';
 
 /// 3-pane shell (design §6): ≥600dp → NavigationRail + list + editor;
 /// narrow (<600dp) → list with back-stack navigation to editor.
@@ -163,6 +164,8 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
           ],
         ),
         body: body,
+        // v1.4.1: строка статуса (заметки/вес/синхронизация/сфера сервера)
+        bottomNavigationBar: const SyncStatusBar(),
         floatingActionButton: _rail == 0
             ? FloatingActionButton(
                 key: const Key('new-note'),

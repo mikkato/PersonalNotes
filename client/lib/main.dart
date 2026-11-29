@@ -136,6 +136,13 @@ class _RootGateState extends ConsumerState<RootGate>
     final email = await dao.metaGet('email');
     if (email == null) return 'login';
     ref.read(emailProvider.notifier).state = email;
+    // v1.4.1: apiClientProvider (История/Revert) живёт на serverUrlProvider —
+    // без этого bootstrap он навсегда видел заглушку notes.example.com и
+    // страница Истории кричала «сервер недоступен».
+    final storedUrl = await dao.metaGet('server_url');
+    if (storedUrl is String && storedUrl.isNotEmpty) {
+      ref.read(serverUrlProvider.notifier).state = storedUrl;
+    }
     final session = ref.read(mkSessionProvider);
     final restored = await session.restore();
     if (restored) {

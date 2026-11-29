@@ -76,8 +76,15 @@ class NotesState {
   final List<NoteRow> notes; // non-trashed, filtered, sorted
   final Map<String, String> snippets; // FTS snippet by id (search mode)
   final bool loading;
+  /// v1.4.1 статус-бар: все живые заметки (до фильтров) и их размер в памяти
+  final int allCount;
+  final int allBytes;
   const NotesState(
-      {this.notes = const [], this.snippets = const {}, this.loading = true});
+      {this.notes = const [],
+      this.snippets = const {},
+      this.loading = true,
+      this.allCount = 0,
+      this.allBytes = 0});
 }
 
 enum SortMode { modifiedDesc, modifiedAsc, createdDesc, createdAsc, alphaAsc, alphaDesc }
@@ -198,8 +205,15 @@ class NotesNotifier extends StateNotifier<NotesState> {
     rows.sort(cmp);
     final pinned = rows.where((n) => n.pinned).toList();
     final rest = rows.where((n) => !n.pinned).toList();
+    // статус-бар: число и вес живых заметок (все, без фильтра/поиска)
+    final live = rows.where((n) => !n.deleted).toList();
     state = NotesState(
-        notes: [...pinned, ...rest], snippets: snippets, loading: false);
+        notes: [...pinned, ...rest],
+        snippets: snippets,
+        loading: false,
+        allCount: live.length,
+        allBytes:
+            live.fold<int>(0, (s, n) => s + n.envelopeB64.length));
   }
 
   void setQuery(String q) {

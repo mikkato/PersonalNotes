@@ -9,8 +9,34 @@ import 'notes_list.dart';
 
 /// Trash (design §6): trashed notes, restore (PUT deleted=false), empty =
 /// hide-only locally (server purge API doesn't exist yet — M3).
-class TrashScreen extends ConsumerWidget {
+/// v1.4.1: notesProvider по умолчанию отдаёт НЕ-корзину (showTrash=false),
+/// поэтому страница сама включает режим корзины и снимает его при выходе —
+/// иначе список удалённых был всегда пуст.
+class TrashScreen extends ConsumerStatefulWidget {
   const TrashScreen({super.key});
+
+  @override
+  ConsumerState<TrashScreen> createState() => _TrashScreenState();
+}
+
+class _TrashScreenState extends ConsumerState<TrashScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) ref.read(notesProvider.notifier).setTrashMode(true);
+    });
+  }
+
+  @override
+  void dispose() {
+    // вернуть основной список, если экран закрывают не в мусорку (back);
+    // ref в dispose у Riverpod 2.6 не дёргаем — нотификатор законсервирован
+    _notesNotifier?.setTrashMode(false);
+    super.dispose();
+  }
+
+  NotesNotifier? _notesNotifier;
 
   /// Re-insert a row removed by deleteItem (undo): NoteRow keeps the full
   /// envelope + bookkeeping, so upsertDecrypted restores it byte-exact.
@@ -80,7 +106,9 @@ class TrashScreen extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
+    final ref = this.ref;
+    _notesNotifier = ref.read(notesProvider.notifier);
     final all = ref.watch(notesProvider);
     final trashed = all.notes.where((n) => n.deleted).toList();
     return Scaffold(

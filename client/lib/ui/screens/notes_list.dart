@@ -44,10 +44,10 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        // brief §2.2: floating, 5s, undo
+        // v1.4.1: висит 30 с и сам исчезает (поле: 5 с не дочитывали)
         key: const Key('trash-undo-snackbar'),
         behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 5),
+        duration: const Duration(seconds: 30),
         content: Text(
             '«${n.title.isEmpty ? 'Без названия' : n.title}» — в корзине'),
         action: SnackBarAction(
