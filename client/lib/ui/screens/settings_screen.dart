@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../state/providers.dart';
 import '../../sync/orchestrator.dart';
+import 'export_screen.dart';
 
 /// Settings (design §6): theme light/dark/AMOLED, font size, line length,
 /// preview lines, device name, sync status/cursor, logout.
@@ -99,6 +100,15 @@ class SettingsScreen extends ConsumerWidget {
             trailing: TextButton(
                 onPressed: () => ref.read(orchestratorProvider).syncNow(),
                 child: const Text('Синхр.')),
+          ),
+          const Divider(),
+          ListTile(
+            key: const Key('export-archive-entry'),
+            title: const Text('Экспорт и архив'),
+            subtitle: const Text('JSON / Markdown / .zip — открытым текстом'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => const ExportScreen())),
           ),
           const Divider(),
           ListTile(

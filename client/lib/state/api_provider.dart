@@ -54,3 +54,40 @@ Future<void> mountAuth(WidgetRef ref, String baseUrl, String email,
     await ref.read(mkSessionProvider).saveRefreshToken(refresh);
   }
 }
+
+// ---------- recovery kit endpoints (RECOVERY_KIT_DESIGN D3/D4/D6) ----------
+// Thin wrappers over ApiClient so widgets/tests go through one provider graph.
+
+/// GET /api/auth/kit-status?email= — D3 deterministic trigger for KitScreen.
+Future<({bool created, String? createdAt})> kitStatus(
+        WidgetRef ref, String baseUrl, String email) =>
+    ApiClient(
+            baseUrl: baseUrl,
+            accessToken: () async => ref.read(accessTokenProvider),
+            refreshToken: () async =>
+                await ref.read(mkSessionProvider).refreshToken())
+        .kitStatus(email);
+
+/// POST /api/auth/recovery-reset (no auth): keycheck + new verifier +
+/// kdfParams for the new password. Throws DioException on 403/429.
+Future<void> recoveryReset(WidgetRef ref, String baseUrl,
+        {required String email,
+        required String keycheckHex,
+        required String password,
+        required String verifierHex,
+        Map<String, dynamic>? kdfParams}) =>
+    ApiClient(
+            baseUrl: baseUrl,
+            accessToken: () async => ref.read(accessTokenProvider),
+            refreshToken: () async =>
+                await ref.read(mkSessionProvider).refreshToken())
+        .recoveryReset(
+            email: email,
+            keycheck: keycheckHex,
+            password: password,
+            verifier: verifierHex,
+            kdfParams: kdfParams);
+
+/// PUT /api/auth/kit {kitFp} (auth): kit rotation (D6).
+Future<void> kitRotate(WidgetRef ref, String baseUrl, String kitFpHex) =>
+    ref.read(apiClientProvider).kitRotate(kitFpHex);
