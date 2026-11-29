@@ -17,5 +17,10 @@ def hit(key: str, limit: int, window_s: int) -> bool:
     return True
 
 def client_ip(request) -> str:
+    """Берём ПОСЛЕДНИЙ элемент XFF: доверенный фронт (nginx) добавляет его сам,
+    а всё левее — controlled клиентом (uvicorn --forwarded-allow-ips * не даёт
+    нам права доверять первым элементам)."""
     xff = request.META.get("HTTP_X_FORWARDED_FOR")
-    return (xff.split(",")[0].strip() if xff else request.META.get("REMOTE_ADDR", "?"))
+    if xff:
+        return xff.split(",")[-1].strip()
+    return request.META.get("REMOTE_ADDR", "?")
