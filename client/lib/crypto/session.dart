@@ -12,6 +12,10 @@ class MkSession {
   static const _mkKey = 'pn.mkHex';
   static const _refreshKey = 'pn.refresh';
   static const _accessKey = 'pn.access';
+  // Biometric unlock (v1): a copy of the MK written ONLY after a successful
+  // password unlock + explicit opt-in; read back after a biometric/device-PIN
+  // challenge. Never touched by the password path unless the flag is on.
+  static const _biometricMkKey = 'mk_unlock';
 
   Uint8List? _mk;
   final Map<String, String>? _memStore;
@@ -47,6 +51,34 @@ class MkSession {
     await _remove(_mkKey);
     await _remove(_accessKey);
     await _remove(_refreshKey);
+    await wipeBiometricMk();
+  }
+
+  // ---- biometric unlock (v1) ----
+
+  /// Persist the unlocked MK for the biometric/device-PIN path (best-effort
+  /// like setMk; keystore failures never break the password path).
+  Future<void> storeBiometricMk(Uint8List mk) async {
+    try {
+      await _write(_biometricMkKey, _hex(mk));
+    } catch (_) {}
+  }
+
+  /// null when absent/stale (flag exists but bytes were wiped) — caller
+  /// clears the flag and falls back to the password silently.
+  Future<Uint8List?> readBiometricMk() async {
+    try {
+      final h = await _read(_biometricMkKey);
+      return h == null ? null : _fromHex(h);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> wipeBiometricMk() async {
+    try {
+      await _remove(_biometricMkKey);
+    } catch (_) {}
   }
 
   /// Test hook: inject MK in memory without secure storage.

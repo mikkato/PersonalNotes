@@ -223,6 +223,9 @@ class Dao {
       db.into(db.syncMeta).insertOnConflictUpdate(
           SyncMetaCompanion.insert(key: key, value: value));
 
+  Future<void> metaDelete(String key) =>
+      (db.delete(db.syncMeta)..where((t) => t.key.equals(key))).go();
+
   Future<String?> settingGet(String key) async {
     final row = await (db.select(db.settings)
           ..where((t) => t.key.equals(key)))

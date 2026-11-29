@@ -13,13 +13,17 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:pncore/pncore.dart' as core;
 
+import '../crypto/biometric_unlock.dart';
+
 const String kNetworkError = 'Сервер недоступен, проверьте сеть';
 const String kAuthError = 'Неверный email или пароль';
 const String kRateLimited = 'Слишком много попыток, подождите';
 const String kSessionExpired = 'Сессия истекла, разблокируйте заново';
 const String kGenericError = 'Не получилось, попробуйте ещё раз';
+const String kBiometricFailed = 'Не вышло, используйте пароль';
 
 String userError(Object e) {
+  if (e is BiometricAuthFailed) return kBiometricFailed;
   if (e is DioException) {
     switch (e.type) {
       case DioExceptionType.connectionError:
