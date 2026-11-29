@@ -166,7 +166,11 @@ export class SyncClient {
         let conflict: ApiError | null = null;
         try {
           let server: ItemWire;
-          if (it.syncedVersion === 0 && it.version === 0) {
+          if (it.syncedVersion === 0) {
+            // never acknowledged -> POST (version may be >0 after offline
+            // edits; the old `version === 0` conjunct sent those via PUT ->
+            // eternal 404). putItem(…, 0) on 'exists' mismatches the server
+            // version and throws 409-with-server -> handled by merge below.
             try {
               server = (await this.api.createItem({ id, ...payload })) as ItemWire;
             } catch (e) {

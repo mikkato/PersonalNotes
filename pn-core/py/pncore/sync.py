@@ -243,11 +243,18 @@ class SyncClient:
             try:
                 payload = {"kind": it.kind, "openMeta": it.open_meta,
                            "body": it.body}
-                if it.synced_version == 0 and it.version == 0:
+                if it.synced_version == 0:
+                    # never acknowledged by server -> create via POST.
+                    # (version may be >0: clients bump local version on edit;
+                    # the old `version == 0` conjunct sent fresh-and-edited
+                    # items via PUT -> eternal 404.)
                     r = self._http.post("/api/items",
                                         json={**payload, "id": item_id},
                                         headers=self._headers())
                     if r.status_code == 409 and r.json().get("error") == "exists":
+                        # server already has it (other device created it):
+                        # If-Match=0 mismatches its version -> 409 conflict
+                        # with the server item -> handled by the merge loop.
                         r = self._http.put(f"/api/items/{item_id}",
                                            json=payload,
                                            headers={**self._headers(),

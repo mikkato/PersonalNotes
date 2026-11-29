@@ -303,13 +303,18 @@ class SyncClient {
           'body': it.body,
         };
         Resp r;
-        if (it.syncedVersion == 0 && it.version == 0) {
+        if (it.syncedVersion == 0) {
+          // never acknowledged by server -> create via POST. (version may be
+          // >0: clients bump local version on edit; the old `version == 0`
+          // conjunct sent fresh-and-edited items via PUT -> eternal 404.)
           r = await transport.request('POST', '/api/items',
               headers: _headers(),
               jsonBody: {...payload, 'id': itemId});
           if (r.statusCode == 409 &&
               r.json is Map &&
               (r.json as Map)['error'] == 'exists') {
+            // server has it already: If-Match=0 mismatches its version ->
+            // 409 conflict with the server item -> handled by the merge loop.
             r = await transport.request('PUT', '/api/items/$itemId',
                 headers: {..._headers(), 'If-Match': '0'}, jsonBody: payload);
           }
