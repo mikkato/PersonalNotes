@@ -13,8 +13,10 @@ class BiometricAuthFailed implements Exception {
 
 /// local_auth facade for the unlock feature (v1, zero-knowledge-honest):
 /// biometrics OR device credential (biometricOnly:false — we never invent an
-/// app-level PIN). Capability is cached per app launch (one provider = one
-/// BiometricUnlock instance per container).
+/// app-level PIN). Capability probe is cheap (one platform call), so the
+/// cache is invalidated on app resume — biometrics/PIN can be enrolled or
+/// removed while the process is alive, and a stale `false` would hide the
+/// opt-in forever, a stale `true` would offer a dead button.
 class BiometricUnlock {
   final LocalAuthentication _auth = LocalAuthentication();
   bool? _deviceSupported;
@@ -24,6 +26,10 @@ class BiometricUnlock {
   /// BIOMETRIC_STRONG | DEVICE_CREDENTIAL behind isDeviceSupported()).
   Future<bool> deviceSupported() async =>
       _deviceSupported ??= await _probeSupported();
+
+  /// Drop the cached capability so the next [deviceSupported] re-probes
+  /// (cheap call; called on app resume and by Settings after changes).
+  void invalidateCapabilityCache() => _deviceSupported = null;
 
   Future<bool> _probeSupported() async {
     try {

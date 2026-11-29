@@ -3,6 +3,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:workmanager/workmanager.dart';
 
+import 'crypto/biometric_unlock.dart';
 import 'db/database.dart';
 import 'state/providers.dart';
 import 'sync/orchestrator.dart';
@@ -12,15 +13,21 @@ import 'ui/screens/unlock_screen.dart';
 import 'ui/shell.dart';
 
 /// WorkManager background entrypoint (design §4e): periodic 15-min sync.
+/// GAP-4: report failure to WorkManager on network/server errors so Android
+/// applies its exponential backoff instead of re-firing on the next window.
+/// 'idle'/'no-session' (nothing to do or success) => true.
+bool wmTaskShouldRetry(String phase) => phase == 'error' || phase == 'offline';
+
 @pragma('vm:entry-point')
 void wmCallbackDispatcher() {
   Workmanager().executeTask((task, inputData) async {
     try {
-      await syncNowBackground();
+      final phase = await syncNowBackgroundStatus();
+      return !wmTaskShouldRetry(phase);
     } catch (_) {
-      // swallow: WorkManager retries per backoff
+      // unexpected crash in the sync plumbing => let WorkManager back off
+      return false;
     }
-    return true;
   });
 }
 
@@ -83,13 +90,32 @@ class RootGate extends ConsumerStatefulWidget {
   ConsumerState<RootGate> createState() => _RootGateState();
 }
 
-class _RootGateState extends ConsumerState<RootGate> {
+class _RootGateState extends ConsumerState<RootGate>
+    with WidgetsBindingObserver {
   late final Future<String> _boot;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _boot = _bootGate();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// (F) Capability can change while the process is alive (user enrolls or
+  /// removes biometrics/PIN in system settings): re-probe on resume. The
+  /// probe itself is one cheap platform call.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      ref.read(biometricUnlockProvider).invalidateCapabilityCache();
+      ref.invalidate(deviceSupportsBiometricsProvider);
+    }
   }
 
   Future<String> _bootGate() async {

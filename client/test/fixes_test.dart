@@ -20,6 +20,7 @@ import 'package:personalnotes/db/dao.dart';
 import 'package:personalnotes/db/database.dart';
 import 'package:personalnotes/state/providers.dart';
 import 'package:personalnotes/sync/orchestrator.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:personalnotes/ui/screens/editor_screen.dart';
 import 'package:re_editor/re_editor.dart';
 import 'package:sqlite3/open.dart' as sqlite_open;
@@ -93,6 +94,9 @@ SyncOrchestrator makeOrch(AppDatabase db, MkSession session,
     onTokenExpired: () async {},
     rotateToken: rotateToken,
     transportFactory: (_) => t,
+    // GAP-2 gate stub: real connectivity_plus channel has no host on
+    // flutter_tester/Windows and must not be probed from unit tests.
+    checkConnectivity: () async => const [ConnectivityResult.wifi],
   );
 }
 
