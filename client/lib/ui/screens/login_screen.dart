@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../crypto/kit.dart';
 import '../../state/api_provider.dart';
 import '../../state/providers.dart';
+import 'recover_screen.dart';
 import 'unlock_screen.dart';
 
 /// Login: server URL + email + password (design §6 — no register button,
@@ -28,6 +30,29 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     _email.dispose();
     _pw.dispose();
     super.dispose();
+  }
+
+  /// D6 wiring: wizard uses the real crypto + recovery-reset endpoint; the
+  /// restored MK goes to MkSession (D4: no re-derivation from the new pw).
+  RecoverScreen _recoverScreen() => RecoverScreen(
+        restore: (bytes, email, words, codes) => restoreMkFromFile(bytes, email,
+            words: words.isNotEmpty ? words : null,
+            codes: codes.isNotEmpty ? codes : null),
+        reset: (email, keycheckHex, password) async {
+          final v = await verifierHex(email, password);
+          await recoveryReset(ref, _serverUrl(),
+              email: email,
+              keycheckHex: keycheckHex,
+              password: password,
+              verifierHex: v);
+        },
+        onMkRestored: (mk) => ref.read(mkSessionProvider).setMk(mk),
+        onDone: () => Navigator.of(context).pop(),
+      );
+
+  String _serverUrl() {
+    final t = _server.text.trim();
+    return t.isNotEmpty ? t : ref.read(serverUrlProvider);
   }
 
   Future<void> _submit() async {
@@ -101,6 +126,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           width: 18,
                           child: CircularProgressIndicator(strokeWidth: 2))
                       : const Text('Войти'),
+                ),
+                // D6: «Забыли пароль?» -> wizard (.pnkit + words/codes)
+                TextButton(
+                  key: const Key('login-forgot-password'),
+                  onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => _recoverScreen())),
+                  child: const Text('Забыли пароль?'),
                 ),
               ],
             ),

@@ -1,11 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../crypto/kit.dart';
 import '../../crypto/session.dart';
 import '../../state/api_provider.dart';
 import '../../state/providers.dart';
 import '../shell.dart';
+import 'kit_screen.dart';
 
 /// Unlock: password → mkFromPassword in isolate (compute), spinner
 /// «Это займёт ~10 секунд» (design D3/§6).
@@ -65,11 +69,48 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
           MaterialPageRoute(builder: (_) => const ShellScreen()), (_) => false);
       // kick a background sync after unlock
       ref.read(orchestratorProvider).syncNow();
+      // D6 deterministic trigger: first unlock + server says kit missing →
+      // Recovery Kit wizard (only on an explicit created:false response;
+      // network errors must NOT nag).
+      unawaited(_maybeShowKitScreen(email));
     } catch (e) {
       _shake.forward(from: 0);
       if (mounted) setState(() => _error = 'Не удалось разблокировать');
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _maybeShowKitScreen(String email) async {
+    try {
+      final dao = ref.read(daoProvider);
+      final stored = await dao.metaGet('server_url');
+      final url = stored is String && stored.isNotEmpty
+          ? stored
+          : ref.read(serverUrlProvider);
+      final status = await kitStatus(ref, url, email);
+      if (status.created || !mounted) return;
+      final self = this;
+      Navigator.of(context).push(MaterialPageRoute(
+          builder: (_) => KitScreen(
+                email: email,
+                generate: (e) => generateClientKit(e, self.ref.read(mkSessionProvider).mk!),
+                exportFile: (bytes) async {
+                  await exportKitFile(bytes);
+                },
+                onConfirmed: (kit) async {
+                  // D3: server truth for the badge + recovery is kit_fp —
+                  // publish it now (PUT /api/auth/kit also stamps created_at).
+                  try {
+                    await kitRotate(self.ref, url, kit.kitFpHex);
+                  } catch (_) {
+                    // offline: kit stays local; next unlock re-offers upload
+                    // via Settings (out of v1 scope) — codes were shown once.
+                  }
+                },
+              )));
+    } catch (_) {
+      // kit-status unreachable — silent (no nagging on transport errors)
     }
   }
 

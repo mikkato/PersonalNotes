@@ -59,6 +59,60 @@ class ApiClient {
     return Map<String, dynamic>.from(r.data as Map);
   }
 
+  /// Register (server serializers.RegisterIn): additive `kitFp` field
+  /// (RECOVERY_KIT_DESIGN D3) — hex32 = 16B MK fingerprint, optional.
+  Future<Map<String, dynamic>> register(
+      {required String inviteCode,
+      required String email,
+      required String password,
+      String deviceName = '',
+      String platform = '',
+      Map<String, dynamic>? kdfParams,
+      String verifier = '',
+      String kitFp = ''}) async {
+    final r = await dio.post('/api/auth/register', data: {
+      'inviteCode': inviteCode,
+      'email': email,
+      'password': password,
+      'deviceName': deviceName,
+      'platform': platform,
+      'kdfParams': ?kdfParams,
+      if (verifier.isNotEmpty) 'verifier': verifier,
+      if (kitFp.isNotEmpty) 'kitFp': kitFp,
+    });
+    return Map<String, dynamic>.from(r.data as Map);
+  }
+
+  /// GET /api/auth/kit-status?email= (D3/D6, no auth needed; interceptor may
+  /// add a token, server ignores it). Unknown email => created:false.
+  Future<({bool created, String? createdAt})> kitStatus(String email) async {
+    final r = await dio.get('/api/auth/kit-status',
+        queryParameters: {'email': email});
+    final m = r.data as Map;
+    return (created: m['created'] == true, createdAt: m['createdAt'] as String?);
+  }
+
+  /// POST /api/auth/recovery-reset (D4, no auth). Throws DioException on
+  /// 403/429 — callers map it via kitApiError().
+  Future<void> recoveryReset(
+      {required String email,
+      required String keycheck,
+      required String password,
+      required String verifier,
+      Map<String, dynamic>? kdfParams}) async {
+    await dio.post('/api/auth/recovery-reset', data: {
+      'email': email,
+      'keycheck': keycheck,
+      'password': password,
+      'verifier': verifier,
+      'kdfParams': ?kdfParams,
+    });
+  }
+
+  /// PUT /api/auth/kit {kitFp} (D6 rotation, auth required).
+  Future<void> kitRotate(String kitFp) =>
+      dio.put('/api/auth/kit', data: {'kitFp': kitFp});
+
   Future<List<Map<String, dynamic>>> revisions(String id,
       {int limit = 50, int offset = 0}) async {
     final r = await dio.get('/api/items/$id/revisions',

@@ -39,12 +39,15 @@ dependencies:
   connectivity_plus: ^6.1.0
   path_provider: ^2.1.4
   path: ^1.9.0
+  # Recovery Kit D6: share-sheet export of the .pnkit file
+  share_plus: ^10.1.4
 
   pncore:
     path: ../pn-core/dart
   # swipe actions on note rows (brief §2.2 FROZEN: flutter_slidable, not
   # Dismissible — two directional actions with partial swipe + auto-close)
   flutter_slidable: ^5.2.0
+  archive: ^4.7.1
 
 dev_dependencies:
   flutter_test:

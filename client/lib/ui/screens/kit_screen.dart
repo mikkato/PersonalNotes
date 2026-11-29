@@ -1,0 +1,202 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../../crypto/kit.dart';
+
+/// Recovery Kit screen (RECOVERY_KIT_DESIGN D6).
+///
+/// Shows the 12 Shamir codes EXACTLY ONCE, right after generation; tapping a
+/// code copies it. «Сохранить .pnkit» exports the sealed file through the
+/// share sheet. The checkbox gate «я сохранил…» must be ticked before leaving
+/// — an unticked exit is blocked with a soft-warning dialog («можете потерять
+/// доступ навсегда»). After confirmation the codes are gone forever (nothing
+/// stores them — rotation is the only way back), so the caller must not
+/// re-show this screen.
+class KitScreen extends StatefulWidget {
+  final String email;
+  final Future<ClientKit> Function(String email) generate;
+  final Future<void> Function(Uint8List fileBytes) exportFile;
+  final void Function(ClientKit kit) onConfirmed;
+
+  const KitScreen({
+    super.key,
+    required this.email,
+    required this.generate,
+    required this.exportFile,
+    required this.onConfirmed,
+  });
+
+  @override
+  State<KitScreen> createState() => _KitScreenState();
+}
+
+class _KitScreenState extends State<KitScreen> {
+  ClientKit? _kit;
+  bool _busy = false;
+  bool _saved = false;
+  String? _error;
+
+  Future<void> _generate() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final kit = await widget.generate(widget.email);
+      if (!mounted) return;
+      setState(() => _kit = kit);
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _export() async {
+    final kit = _kit;
+    if (kit == null) return;
+    try {
+      await widget.exportFile(kit.fileBytes);
+    } catch (e) {
+      if (mounted) setState(() => _error = 'не удалось сохранить файл: $e');
+    }
+  }
+
+  Future<void> _continue() async {
+    final kit = _kit;
+    if (kit == null || !_saved) return;
+    widget.onConfirmed(kit);
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<bool> _gatePop() async {
+    if (_kit == null || _saved) return true;
+    final leave = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const Key('kit-gate-dialog'),
+        content: const Text(
+            'Вы можете потерять доступ навсегда: после выхода коды больше '
+            'нигде не показываются. Сохраните файл и ≥4 кода в двух местах.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Остаться')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Всё равно выйти')),
+        ],
+      ),
+    );
+    return leave ?? false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final kit = _kit;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        if (!await _gatePop()) return;
+        if (!context.mounted) return;
+        Navigator.of(context).pop();
+      },
+      child: Scaffold(
+        appBar: AppBar(title: const Text('Recovery Kit')),
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              if (kit == null && !_busy) ...[
+                const Text(
+                  'Комплект не создан. Без него забытый пароль = безвозвратная '
+                  'потеря заметок.',
+                  key: Key('kit-banner'),
+                ),
+                const SizedBox(height: 16),
+                FilledButton(
+                  key: const Key('kit-generate'),
+                  onPressed: _generate,
+                  child: const Text('Сгенерировать комплект'),
+                ),
+              ],
+              if (_busy)
+                const Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Center(child: CircularProgressIndicator()),
+                ),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Text(_error!,
+                      key: const Key('kit-error'),
+                      style:
+                          TextStyle(color: Theme.of(context).colorScheme.error)),
+                ),
+              if (kit != null && !_busy) ...[
+                const Text(
+                  'Это последний момент, когда коды можно увидеть.',
+                  key: Key('kit-last-chance'),
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 12),
+                // all 12 codes in one non-lazy list: every code widget exists
+                // in the tree (scroll, not laziness, is how you see them all)
+                ListView(
+                  key: const Key('kit-codes'),
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  children: [
+                    for (var i = 0; i < kit.codes.length; i++)
+                      InkWell(
+                        key: Key('kit-code-$i'),
+                        onTap: () {
+                          Clipboard.setData(ClipboardData(text: kit.codes[i]));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                  content: Text('Код ${i + 1} скопирован'),
+                                  duration:
+                                      const Duration(milliseconds: 600)));
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: Text(
+                            '${i + 1}.  ${kit.codes[i]}',
+                            style: const TextStyle(
+                                fontFamily: 'monospace', fontSize: 13),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                FilledButton.tonalIcon(
+                  key: const Key('kit-export'),
+                  onPressed: _export,
+                  icon: const Icon(Icons.save_alt),
+                  label: const Text('Сохранить .pnkit'),
+                ),
+                const SizedBox(height: 12),
+                CheckboxListTile(
+                  key: const Key('kit-saved-gate'),
+                  value: _saved,
+                  onChanged: (v) => setState(() => _saved = v ?? false),
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: const Text(
+                      'Я сохранил файл и ≥4 кода в двух местах'),
+                ),
+                const SizedBox(height: 8),
+                FilledButton(
+                  key: const Key('kit-continue'),
+                  onPressed: _saved ? _continue : null,
+                  child: const Text('Продолжить'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
