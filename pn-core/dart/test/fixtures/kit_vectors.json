@@ -1,0 +1,341 @@
+{
+ "v": 1,
+ "vectors": [
+  {
+   "id": "kit-01",
+   "email": "a@example.com",
+   "kitKeyHex": "0000000000000000000000000000000000000000000000000000000000000000",
+   "words": [
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon",
+    "abandon"
+   ],
+   "argonSaltHex": "1049b3edc38c1ac7b9aea49abd447ab169aa128fbcfbd4cdb18836bb038c4fa1",
+   "fkHex": "27181512b6e6e41b68bdba3e870cbfedd273637d45eec36313f37d61a60b9781",
+   "nonceHex": "010101010101010101010101010101010101010101010101",
+   "aadEmail": "a@example.com",
+   "payloadJson": "{\"createdAt\":\"2026-11-29T00:00:00.000Z\",\"email\":\"a@example.com\",\"masterKeyHex\":\"0e071c15122b2039364f445d5a5368617e778c85829b90a9a6bfb4cdcac3d8d1\",\"v\":1}",
+   "sealedHex": "215c36b53031bea47c744dc909af4d58183e2a0a033155e39e0ed969bb24baf783d5acae26e715145a67353bdf1916172fc1dd55fabd3f8c0da104bb36932e925894e5ce193e25aa449e549d0e59832f8aa016127a8f7822bdc0fbc474a3d70ff61fce2dbab814e22a886a18c98aa35bb45930ef689d140094f86590ceb9c6263ef167cce2a1094c838db18fbb0dbde2cf27d3f86489279f2ae89fa4c8108e57a0f1bced0eb5e051",
+   "codes": [
+    "040HR3VEQ2DJTSF05R50H04CCYVQH7GX7HA9ME4VMV1KPNFPE9S824JC",
+    "04136VXB8M2540EDJX98QHFKHZ6DFJH9Q81NA5V0XKRAZZKFMZM0HJGK",
+    "041Z52RSPMEPZ18ND0FNEHDBZA0T19RWMRKZ340715M2961DVCAPWR4B",
+    "0426SCNRWNNDYE4MWAYCBH42D6PYAQG8ZG36RSKBABJ0YZEVKBCHFEB6",
+    "042RHW98YV894BF43GZG6H60C8RBZQ7501MQ5WEECQKBK0NRSJJF45NS",
+    "043EVH59TR90TW42MZGB80CBEVR4MKBTBPMD5ZNAJ3X5E0339MJPDH6K",
+    "043X8V75HMN5116AH0JAD08XDYBHYF5ZG6VZ5NQKWJHN3K5M2QBP9MZY",
+    "044DPERSJGPVRPSS8KDP1Q04SHCB18YKBTR5XN80Q1C3AXGQMKN1SQGK",
+    "044N77QZHM64MK2FDV200Q709217SB43SZ9HNBDYFF2ZMWB5FTQAFP46",
+    "0456J0G3ZRXC7XRR16PW26EX1VFPS29VQSR4FKCBP3X9XBXW71X1K2SW",
+    "045KRK1SNYCJA0APYBTQB6FDK3ZTYXA31XHKT2P960YE36VTXJRMAD83",
+    "04650G86XJ50Y79FDGBK860Q948VGVSNFAMJQ9RMG66W6ZSEJE9YXA39"
+   ],
+   "shareXYHex": [
+    [
+     "01",
+     "1c0f6eb89b2d65e02e0a08808c67b7789e1d3c549a389ba6c33b55f672728112"
+    ],
+    [
+     "02",
+     "336fab45045201cd97528bc5f38fccd7ca29ba03551760ecf0affe6fa7e808ca"
+    ],
+    [
+     "03",
+     "f28b19b51d6f8515681f5745abfa81a0a71ca627f19007096824982ddb156e60"
+    ],
+    [
+     "04",
+     "6cb2b8e56adf3894e2bcc5c48269ade55e08fc066c666b52e40f7ddb9ad917b9"
+    ],
+    [
+     "05",
+     "88f128f6d0922de41c3f0344c06230bfdce5006972f1ce65e6b982b8cca4f216"
+    ],
+    [
+     "06",
+     "edc4a9d6120d7082a7e0b4018b76f04a4d7a5da8d2feaa90fa5700634d2566c4"
+    ],
+    [
+     "07",
+     "d46ce58d2a5084ca8824a6811d6f971f3cbf81b7f2d6f3e4a351ccb415d764d3"
+    ],
+    [
+     "08",
+     "db3b19942dbc5b3944db60dc04cc58b0a3d35eb05ed500b858357617a4ea1cde"
+    ],
+    [
+     "09",
+     "539eff8d0c4a4c4f6ec4005ce048827cac83cfd31aadbe7bc5fa71657eaea7d8"
+    ],
+    [
+     "0a",
+     "690203fe3ac3f71809adc119dd0edf6c893bbe7047cd8bb0fa9eafbc387a198b"
+    ],
+    [
+     "0b",
+     "3c4c39af99250156f2f57599ed98ffaf75430f633d0ac9303ce19b7aecb14535"
+    ],
+    [
+     "0c",
+     "504106ec8a0f1d2f6c173418174911b86f357aa92ba714818dc37f2e9393eea8"
+    ]
+   ],
+   "recoveredFromCodes4Hex": "0000000000000000000000000000000000000000000000000000000000000000",
+   "mkHex": "0e071c15122b2039364f445d5a5368617e778c85829b90a9a6bfb4cdcac3d8d1",
+   "keycheckHex": "68c64b45551a887dfb87cdd0c209f303"
+  },
+  {
+   "id": "kit-02",
+   "email": "zed.tester@example.com",
+   "kitKeyHex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+   "words": [
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe",
+    "believe"
+   ],
+   "argonSaltHex": "52e9dacbc29d3c4c51a6efb882689effc2447f59ffa88e449802790ae0377bf5",
+   "fkHex": "2d4b83a4b17db6c051597fc4c2b30d410a39dc545b5b972e9d20adb81b2a3961",
+   "nonceHex": "7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f",
+   "aadEmail": "zed.tester@example.com",
+   "payloadJson": "{\"createdAt\":\"2026-11-29T00:00:00.000Z\",\"email\":\"zed.tester@example.com\",\"masterKeyHex\":\"151c070e09303b222d545f464148737a656c979e99808bb2bda4afd6d1d8c3ca\",\"v\":1}",
+   "sealedHex": "2bc9933f986162b5942536a9783ee57542a4b92e9f81cdd204d7ab5033520f4a1d55eb6e4af58d38c459679e755088ae84f0ac8244eac3fcdd1dfa80621aca481c70ecc1d244c75016e19bab05778ee1890c108a763bae092bc50edbb6edb96cd28a371dec156e4b47d2bf698122631c53d2996d42877c82d12a9c17d4d657df0cf8e22196959a1344555148a4dbc11f144be5250639df66484d0b0ee875257e487455be63faa402b58ce311fdbfb4080b",
+   "codes": [
+    "040M93MGJFFYTV9H9PDBG4BNBKNBSK7FG7V0FN5DHT4KWX6HGJXT6CQ2",
+    "04195WHQF2A35BCTT6FW18A5GXDPP9DH70V5MZAMAV539SNMZFFH18EY",
+    "041HH5K08624Q0AJK1KQ5K1VNJ7BT1TWEG9XR4M3A26457DPVV0AD670",
+    "04207D5Y7AVQBW1QSCQSR7491BJAM1MFKJQ10SFVN3Q92DNC7530BT8Q",
+    "042R69PW5TN9PNKGS2T4WJ4G57D2FKHTTF96MM07DPJN4DQQ01F8XDW1",
+    "04343B8HKZXQ36EYR1VZD2KEWAK4DT6MDJGD8KD853Y2JMH08WT4FTJG",
+    "043TMW0HGJ6AXPY5C8NRP1YS2C108TY69EN8MSMBR3EGFY0DF8PQR6G0",
+    "04423RGA88J2XNDX06BFN8V0E1X36DT2J8XFXZE3YGQZP5JAP228YPN7",
+    "044YGF7BR1N0R0S3V8Z7SWSQN6T5VPVKQ8B83ZV7ZRVR4C21W637TJK4",
+    "045362GPJG0FX020DKXVVSMJV0GK3J7FFB59PCYK6SASS1SR5V73WK2G",
+    "045S36WN34JEVCM22TA98VVBTDTS0VVS7A8C0BX824KGG2T5FF6QSWK9",
+    "04605DF263SGN9E5Q8GVQSKMTPP3FJ96XTTRHZ7T9JGSS9P76WKXCBHW"
+   ],
+   "shareXYHex": [
+    [
+     "01",
+     "448e9093dfed6d314d9ab811755ceabcccef81f607d4ad8e893e74d184bba332"
+    ],
+    [
+     "02",
+     "92f237789432ad9ad19fc0a145875b6b25b138365a7d5456ca34e6b4fbdf10a1"
+    ],
+    [
+     "03",
+     "18966041844b8152986772cc3bac8ebd075c7413dc1283508c429db6dec0a698"
+    ],
+    [
+     "04",
+     "03b4be3ab775f037cb2f9c1c890ae4aa068f9cae1065fba8ee9136ac394605e9"
+    ],
+    [
+     "05",
+     "8326dc2eaa9b5670c8b44e489029da27ce3ad3d26a50076da55236f7005e8eb7"
+    ],
+    [
+     "06",
+     "41ad119ffb7199dec077f68a6ee2a646e8d46ca0d44da828fc295220473447ea"
+    ],
+    [
+     "07",
+     "aa7011848caedbc5622b8b07d91302046bc64baa8a668bc0dd07f80d7a2d7c1a"
+    ],
+    [
+     "08",
+     "21e20a42242ed5bd0196faa360707a333742923afefdc3f42ffb164ab0848f5a"
+    ],
+    [
+     "09",
+     "e83cebc06a0c0323da3e7cf337a9b45ddb73ba1681ff67fe37823041e1867d4a"
+    ],
+    [
+     "0a",
+     "330a169400fe80406cfbbde692d82131c8ef7aca9b33d336559c87382ece3e4c"
+    ],
+    [
+     "0b",
+     "919b951924edb2821694946f6bd375906f793a90c02fa81127080b457bcd7cf2"
+    ],
+    [
+     "0c",
+     "02b5e230f30aa5c5ba21bbe674d5ac37c926eeb588fcfa4ca19ca6c73727d62e"
+    ]
+   ],
+   "recoveredFromCodes4Hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+   "mkHex": "151c070e09303b222d545f464148737a656c979e99808bb2bda4afd6d1d8c3ca",
+   "keycheckHex": "0537a4629eb5b6dca1d2a65bd98e4b9b"
+  },
+  {
+   "id": "kit-03",
+   "email": "user+tag@sub.example.io",
+   "kitKeyHex": "c8fed96043b1c1b2f3e4d5c6b7a8990817263544536271809aaabbccddee01ab",
+   "words": [
+    "boil",
+    "cabin",
+    "brass",
+    "army",
+    "anchor",
+    "bike",
+    "blouse",
+    "bind",
+    "bunker",
+    "broken",
+    "boy",
+    "boat",
+    "black",
+    "bench",
+    "basket",
+    "absurd",
+    "actual",
+    "age",
+    "allow",
+    "ancient",
+    "apology",
+    "arrange",
+    "athlete",
+    "avoid",
+    "battle",
+    "best",
+    "blast",
+    "book",
+    "brick",
+    "build",
+    "ability",
+    "betray"
+   ],
+   "argonSaltHex": "4de4392ea01b4c4f886a30c7becce60d270a8a02d98efa7aa96be74377aa71dc",
+   "fkHex": "11f62923719b8fb5b7097481dad3d4070de2bc6dfba019fd99589f3bc69a6244",
+   "nonceHex": "3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b",
+   "aadEmail": "user+tag@sub.example.io",
+   "payloadJson": "{\"createdAt\":\"2026-11-29T00:00:00.000Z\",\"email\":\"user+tag@sub.example.io\",\"masterKeyHex\":\"141d060f08313a232c555e474049727b646d969f98818ab3bca5aed7d0d9c2cb\",\"v\":1}",
+   "sealedHex": "1bea713f70455b1ae94ed5c27db242c2aa470eaa667b95d6c9dea87496a4f253b564d7091e033d028644a9932eb5e287f350d92e0405596c9e24f0c071c55a2704fb545108ce69df02a1ef09495c7206cecb1937d06cd5de1ee8f748c56aba6fec54f172fd930eeaa8c021d87485204e5895ebef26aa9c4bdf62426cbd4d35342106cee7f8e071504536c5ce60e0ba43a5f3ca294e6b2f79e1d883db00335f6d4ef88f9354ff1242fe3cdd3a800ef250c9a5",
+   "codes": [
+    "040T0077EYR69EJD7P7SJFPYSWWHHB6AY2ZQEDS9V054CCQDFXF1XY7Y",
+    "041FWK8VRQY9NDT4YKRGCB311Z4J97XDB2QGSD9ZQ05CNFAPWSAGTTFF",
+    "041R0BFY6WF2MMB23CPQ7524YJV9S9H2E3D67K15NHZEE8YA8CEP2KWN",
+    "042359EP81X3RJKZD600CYMQ0WDSGRZDZ6KNMZK7C525VF299HX7ERD3",
+    "042JWCG47ZQTRMK0C5TDR6AD0N7NBYAGCHAXZGX8HAX02HYBZKP5J5VR",
+    "043B92MPHH6H5E0VFND0D9GQ5KMR75TKQN86QMGF1YTPY0JC9X0CW9GS",
+    "043VX0WZ2V4YEFEXAGCYB1C1P9HED3WDSMPAAGW2N2QZ5VKKZ0Q969FC",
+    "0444N5BQH8ABBXA6VND3BSY96SZBYWHQXJ5B5KMDFX8REEHT33Q0KGDT",
+    "044V36MNKWGE0PTXMA8Z6QKHK1S60WRKSDDH79NCYVFV8F33XR5GBJCX",
+    "045F2GWM8AV81DQHP3DKNEFGJK7J3T82EWMS460QN2E110EFPDZ9CC5F",
+    "045HSMNDPA9V119KXTKWAG04MRE5CTJ5QNV7GQ3MDQVE541B89HYJK9G",
+    "0464EGG4SW0H0CKQVWE29W3FJPDRSJTFEE4YC9XG32NDD2HBA8FA0KT2"
+   ],
+   "shareXYHex": [
+    [
+     "01",
+     "a000e777b064ba4d3d8f993edecf3918accaf0bf773729d80a4632ed7f5e1ef8"
+    ],
+    [
+     "02",
+     "fe4d1bc5fc9ab744f4f1062c610fc9249fad58af0cb53fb80acabd56e6550d69"
+    ],
+    [
+     "03",
+     "802dfe371e2a51621b2d739444f4b69ca62270da63cc25ac7ee723ca431d614f"
+    ],
+    [
+     "04",
+     "32a5d6407a3c4a7f6980067a97071b9863edf9a75a7e6761445dbc494c7a7761"
+    ],
+    [
+     "05",
+     "2e32043fefac52606174dc194d054f55f9506455dfc3a88aba0147cbfcec5917"
+    ],
+    [
+     "06",
+     "b48a968c4d12b81b7d5a06a6172ce9839753bd506bd20f0fb56f024c4f40ce26"
+    ],
+    [
+     "07",
+     "be839f16c9e73ddd5419e58581b262e68f8dcd2ca54382a8aff2ee73f82e9325"
+    ],
+    [
+     "08",
+     "4a95778a14b5f546dd5a35e7c9367ebf7237ec8ab2ce8d7f51873a3a18ee09c1"
+    ],
+    [
+     "09",
+     "b19a959f20e05b5da291f35e719872607313cb5b13a6acf6dfb43c63ee0b05c9"
+    ],
+    [
+     "0a",
+     "f1439442b680b6f1b0db3ab9f094cf21e9027729921817a89c1081cfb37e9630"
+    ],
+    [
+     "0b",
+     "1cd2adb293b08533eea7c54004a61c566a45bd76785c746df6e2902b4263e94d"
+    ],
+    [
+     "0c",
+     "474204cf01103277df1c24f06f959b8ccb4f7389e627b018aad68a2b521ea04f"
+    ]
+   ],
+   "recoveredFromCodes4Hex": "c8fed96043b1c1b2f3e4d5c6b7a8990817263544536271809aaabbccddee01ab",
+   "mkHex": "141d060f08313a232c555e474049727b646d969f98818ab3bca5aed7d0d9c2cb",
+   "keycheckHex": "58620e523f3524d43e2f70c83cd38aed"
+  }
+ ]
+}

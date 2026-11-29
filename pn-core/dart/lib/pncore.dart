@@ -10,6 +10,8 @@ export 'src/hkdf.dart' show hkdfSha256, hkdfExtract, hkdfExpand;
 export 'src/crypto.dart';
 export 'src/sequence_matcher.dart' show SequenceMatcher, Opcode, MatchingBlock;
 export 'src/merge.dart';
+export 'src/gf256.dart' show gfMul, gfInv, gfEval, lagrangeAtZero;
+export 'src/kit.dart';
 export 'src/ulid.dart' show ulid, nowIso;
 export 'src/sync.dart';
 export 'src/http_transport.dart';
