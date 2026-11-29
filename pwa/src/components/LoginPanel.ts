@@ -52,13 +52,20 @@ export function mountLoginPanel(mountEl: HTMLElement, session: AppSession, onDon
   const root = h(
     'div.pn-login',
     { role: 'dialog', 'aria-label': 'Вход' },
-    h('h1', {}, 'PersonalNotes'),
+    h(
+      'div.pn-login__brand',
+      {},
+      h('img.pn-login__logo', { src: '/favicon.svg', alt: '', width: 48, height: 48 }),
+      h('h1', {}, 'PersonalNotes'),
+      h('p.pn-login__tagline', {}, 'Заметки с end-to-end шифрованием. Ключ — только у вас.'),
+    ),
     email,
     password,
     invite,
     submit,
     toggle,
     err,
+    h('p.pn-login__foot', {}, 'Данные шифруются до отправки на сервер'),
   );
   clear(mountEl);
   mountEl.appendChild(root);

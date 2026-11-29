@@ -5,6 +5,7 @@
  */
 import './styles/tokens.css';
 import './styles/layout.css';
+import './styles/auth.css';
 import { initTheme } from './lib/theme';
 import { createKeymap, normalizeCombo, isNeverBind } from './lib/keymap';
 import { mountAppShell } from './components/AppShell';
@@ -39,8 +40,17 @@ const session = createSession({ baseUrl: '' }, {
   onError: (e) => console.warn('[pn] sync error', e),
 });
 if (!session.api.loggedIn) {
-  mountLoginPanel(shell.panes.editor, session, () => {
-    // session established; sync callbacks keep the status bar live
+  // До входа каркас приложения не показываем: только auth-оверлей поверх.
+  const wrap = document.createElement('div');
+  wrap.className = 'pn-auth-wrap';
+  document.body.appendChild(wrap);
+  shell.root.setAttribute('inert', '');
+  shell.root.style.visibility = 'hidden';
+  mountLoginPanel(wrap, session, () => {
+    wrap.remove();
+    shell.root.removeAttribute('inert');
+    shell.root.style.visibility = '';
+    void session.syncNow().catch((e) => console.warn('[pn] post-login sync failed', e));
   });
 } else {
   void session.syncNow().catch((e) => console.warn('[pn] resume sync failed', e));
