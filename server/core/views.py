@@ -1,4 +1,4 @@
-import asyncio, base64, functools, json, time
+import asyncio, base64, functools, hmac, json, logging, time
 from datetime import timedelta
 from django.conf import settings
 from django.db import OperationalError, transaction
@@ -11,7 +11,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from .models import (User, Invite, DeviceSession, Item, ItemRevision,
                      PublishedPage, Change, RefreshTokenHistory, write_change)
 from .serializers import (RegisterIn, LoginIn, RefreshIn, ItemIn,
-                     PublishIn, RevertIn, PatIn)
+                     PublishIn, RevertIn, PatIn, RecoveryResetIn, KitRotateIn)
 from .auth import make_access, make_refresh, JWTAuthentication
 from .ulid import ulid, valid_ulid
 from . import bus
@@ -108,6 +108,126 @@ def _issue_session(user, device_name, platform):
                                         platform=platform, current_hash=DeviceSession.h(token))
     return sess, token
 
+# ---------- recovery kit (RECOVERY_KIT_DESIGN D3/D4) ----------
+
+log = logging.getLogger("core.recovery")
+
+def _parse_hex(s, n_bytes):
+    """strict hex of exactly n_bytes (None = any even-length hex); None on deviation."""
+    if not isinstance(s, str):
+        return None
+    if n_bytes is not None and len(s) != n_bytes * 2:
+        return None
+    try:
+        return bytes.fromhex(s)
+    except ValueError:
+        return None
+
+@retry_on_locked
+def _register_body(d):
+    try:
+        inv = Invite.objects.get(code=d["invite_code"])
+    except Invite.DoesNotExist:
+        return _err("invalid invite", 403)
+    if not inv.valid:
+        return _err("invite used or expired", 403)
+    if User.objects.filter(email__iexact=d["email"]).exists():
+        return _err("email exists", 409)
+    kit_fp = None
+    if d.get("kitFp"):
+        kit_fp = _parse_hex(d["kitFp"], 16)
+        if kit_fp is None:
+            # строгость как verifier: битый hex -> 400 (F4)
+            return _err("kitFp must be 32 hex chars (16 bytes)")
+    user = User.objects.create_user(
+        email=d["email"], password=d.get("password"),
+        kdf_params=d.get("kdf_params"),
+        verifier=bytes.fromhex(d["verifier"]) if d.get("verifier") else None)
+    if kit_fp is not None:
+        now = timezone.now()
+        user.kit_fp = kit_fp
+        user.kit_created_at = now
+        user.kit_updated_at = now
+        user.save(update_fields=["kit_fp", "kit_created_at", "kit_updated_at"])
+    inv.used_by = user
+    inv.save(update_fields=["used_by"])
+    sess, refresh = _issue_session(user, d["device_name"], d["platform"])
+    return JsonResponse({"access": make_access(user, sess), "refresh": refresh,
+                         "user": {"id": user.id, "email": user.email, "role": user.role}}, status=201)
+
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def kit_status(request):
+    """D3/D6: без auth — бейдж «kit создан». Unknown email и user без kit
+    дают одинаковый created:false (нет oracle существования аккаунта)."""
+    email = (request.query_params.get("email") or "").strip()
+    user = User.objects.filter(email__iexact=email).first() if email else None
+    if user is None or not user.kit_fp:
+        return JsonResponse({"created": False, "createdAt": None})
+    return JsonResponse({"created": True,
+                         "createdAt": user.kit_created_at.isoformat() if user.kit_created_at else None})
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+@retry_on_locked
+def recovery_reset(request):
+    """D4: zero-knowledge сброс пароля по MK-possession. 403 без деталей на
+    unknown email ИЛИ неверный keycheck ИЛИ kit_fp=null — identical responses."""
+    if not _rl_hit(f"recovery:{_rl_ip(request)}", 5, 3600):
+        return _err("too many requests", 429, retry_after=3600)
+    ser = RecoveryResetIn(data=request.data)
+    bad = _validate(ser)
+    if bad is not None:
+        return bad
+    d = ser.validated_data
+    keycheck = _parse_hex(d["keycheck"], 16)
+    verifier = _parse_hex(d["verifier"], None) if d.get("verifier") else None
+    # unknown email и mismatch схлопнуты в один ответ (D4/E4: no enumeration)
+    fail = _err("recovery failed", 403)
+    if keycheck is None:
+        return fail
+    user = User.objects.filter(email__iexact=d["email"]).first()
+    if user is None or not user.kit_fp:
+        return fail
+    if not hmac.compare_digest(bytes(user.kit_fp), keycheck):
+        return fail
+    with transaction.atomic():
+        user.set_password(d["password"])
+        user.verifier = verifier
+        user.kdf_params = d.get("kdf_params")
+        user.save(update_fields=["password", "verifier", "kdf_params"])
+        # отзыв ВСЕХ сессий (убить refresh-семейства); kit_fp не меняется (D4)
+        DeviceSession.objects.filter(user=user, revoked=False).update(revoked=True)
+    log.info("recovery_reset email=%s ip=%s", user.email, _rl_ip(request))
+    return JsonResponse({"ok": True})
+
+@api_view(["PUT"])
+@authentication_classes([JWTAuthentication])
+def kit_rotate(request):
+    """D6: ротация комплекта — клиент присылает новый kitFp, сервер не интерпретирует."""
+    bad = _pat_not_allowed(request)
+    if bad is not None:
+        return bad
+    ser = KitRotateIn(data=request.data)
+    bad = _validate(ser)
+    if bad is not None:
+        return bad
+    kit_fp = _parse_hex(ser.validated_data["kitFp"], 16)
+    if kit_fp is None:
+        return _err("kitFp must be 32 hex chars (16 bytes)")
+    user = request.user
+    now = timezone.now()
+    user.kit_fp = kit_fp
+    user.kit_updated_at = now
+    if user.kit_created_at is None:
+        user.kit_created_at = now
+    user.save(update_fields=["kit_fp", "kit_created_at", "kit_updated_at"])
+    return JsonResponse({"ok": True,
+                         "createdAt": user.kit_created_at.isoformat(),
+                         "updatedAt": user.kit_updated_at.isoformat()})
+
 # ---------- auth ----------
 
 @api_view(["POST"])
@@ -120,24 +240,7 @@ def register(request):
     bad = _validate(ser)
     if bad is not None:
         return bad
-    d = ser.validated_data
-    try:
-        inv = Invite.objects.get(code=d["invite_code"])
-    except Invite.DoesNotExist:
-        return _err("invalid invite", 403)
-    if not inv.valid:
-        return _err("invite used or expired", 403)
-    if User.objects.filter(email__iexact=d["email"]).exists():
-        return _err("email exists", 409)
-    user = User.objects.create_user(
-        email=d["email"], password=d.get("password"),
-        kdf_params=d.get("kdf_params"),
-        verifier=bytes.fromhex(d["verifier"]) if d.get("verifier") else None)
-    inv.used_by = user
-    inv.save(update_fields=["used_by"])
-    sess, refresh = _issue_session(user, d["device_name"], d["platform"])
-    return JsonResponse({"access": make_access(user, sess), "refresh": refresh,
-                         "user": {"id": user.id, "email": user.email, "role": user.role}}, status=201)
+    return _register_body(ser.validated_data)
 
 @api_view(["POST"])
 @authentication_classes([])

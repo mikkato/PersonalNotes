@@ -31,6 +31,10 @@ class User(AbstractBaseUser, PermissionsMixin):
     # E2EE opaque fields (server never interprets):
     kdf_params = models.JSONField(null=True, blank=True)
     verifier = models.BinaryField(null=True, blank=True)
+    # Recovery Kit (RECOVERY_KIT_DESIGN D3): fingerprint владения MK, не секрет.
+    kit_fp = models.BinaryField(max_length=16, null=True, blank=True)
+    kit_created_at = models.DateTimeField(null=True, blank=True)
+    kit_updated_at = models.DateTimeField(null=True, blank=True)
     USERNAME_FIELD = "email"
     objects = UserManager()
     def __str__(self): return self.email

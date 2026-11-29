@@ -36,6 +36,19 @@ class RegisterIn(serializers.Serializer):
     platform = serializers.CharField(required=False, allow_blank=True, default="")
     kdfParams = serializers.JSONField(source="kdf_params", required=False)
     verifier = serializers.CharField(required=False, allow_blank=True, default="")
+    # Recovery Kit (RECOVERY_KIT_DESIGN F3): hex32 = 16-байтный fingerprint MK.
+    kitFp = serializers.CharField(required=False, allow_blank=True, default="")
+
+class RecoveryResetIn(serializers.Serializer):
+    """D4: zero-knowledge сброс пароля по MK-possession (keycheck == kit_fp)."""
+    email = serializers.EmailField()
+    keycheck = serializers.CharField()          # hex32: 16B HMAC-SHA256(MK, ...)
+    password = serializers.CharField(min_length=12, write_only=True)
+    kdfParams = serializers.JSONField(source="kdf_params", required=False)
+    verifier = serializers.CharField()          # hex Argon2id(newpw, SHA256('pn/v1|'+email))
+
+class KitRotateIn(serializers.Serializer):
+    kitFp = serializers.CharField()             # hex32 при ротации комплекта (D6)
 
 class LoginIn(serializers.Serializer):
     email = serializers.EmailField()

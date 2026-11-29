@@ -5,12 +5,14 @@ from .models import User, Invite, DeviceSession, Pat, Item, ItemRevision, Publis
 @admin.register(User)
 class UserAdmin(BaseUserAdmin):
     ordering = ["email"]
-    list_display = ["email", "role", "is_active", "date_joined"]
+    list_display = ["email", "role", "is_active", "date_joined", "kit_created_at", "kit_updated_at"]
     fieldsets = [(None, {"fields": ("email", "password")}),
                  ("Roles", {"fields": ("role", "is_active", "is_staff", "is_superuser")}),
                  ("E2EE (opaque)", {"fields": ("kdf_params",)}),
+                 ("Recovery Kit (read-only)", {"fields": ("kit_fp", "kit_created_at", "kit_updated_at")}),
                  ("Permissions", {"fields": ("groups", "user_permissions")})]
     add_fieldsets = [(None, {"fields": ("email", "password1", "password2", "role")})]
+    readonly_fields = ["kit_fp", "kit_created_at", "kit_updated_at"]
 
 @admin.register(Invite)
 class InviteAdmin(admin.ModelAdmin):
