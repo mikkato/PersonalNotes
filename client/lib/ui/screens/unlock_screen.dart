@@ -31,7 +31,8 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
   void initState() {
     super.initState();
     _shake = AnimationController(
-        vsync: this, duration: const Duration(milliseconds: 300));
+        vsync: this, duration: const Duration(milliseconds: 300))
+      ..value = 1; // иначе FadeTransition стартует с opacity 0 — форма невидима
   }
 
   @override
@@ -90,11 +91,16 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
           : ref.read(serverUrlProvider);
       final status = await kitStatus(ref, url, email);
       if (status.created || !mounted) return;
-      final self = this;
+      // D6: capture MK + session NOW — this screen is removed from the tree
+      // right after unlock; touching `ref` from KitScreen callbacks later
+      // throws "Cannot use ref after the widget was disposed".
+      final mk = ref.read(mkSessionProvider).mk;
+      if (mk == null) return;
+      final api = ref.read(apiClientProvider);
       Navigator.of(context).push(MaterialPageRoute(
           builder: (_) => KitScreen(
                 email: email,
-                generate: (e) => generateClientKit(e, self.ref.read(mkSessionProvider).mk!),
+                generate: (e) => generateClientKit(e, mk),
                 exportFile: (bytes) async {
                   await exportKitFile(bytes);
                 },
@@ -102,7 +108,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
                   // D3: server truth for the badge + recovery is kit_fp —
                   // publish it now (PUT /api/auth/kit also stamps created_at).
                   try {
-                    await kitRotate(self.ref, url, kit.kitFpHex);
+                    await api.kitRotate(kit.kitFpHex);
                   } catch (_) {
                     // offline: kit stays local; next unlock re-offers upload
                     // via Settings (out of v1 scope) — codes were shown once.
