@@ -22,6 +22,17 @@ services:
       PN_BOOTSTRAP_PASSWORD: ${PN_BOOTSTRAP_PASSWORD:-}
     volumes:
       - pn-data:/data
+  litestream:
+    image: litestream/litestream:0.5
+    restart: unless-stopped
+    command: replicate
+    volumes:
+      - pn-data:/db:ro
+      - ./litestream.yml:/etc/litestream.yml:ro
+    depends_on: [pnserver]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
 
 volumes:
   pn-data:
