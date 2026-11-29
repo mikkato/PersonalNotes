@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -31,9 +33,12 @@ class NotesListScreen extends ConsumerStatefulWidget {
 
 class _NotesListScreenState extends ConsumerState<NotesListScreen> {
   final _searchCtl = TextEditingController();
+  Timer? _undoGuard; // страховка исчезновения undo-банера (30 с)
+  int _undoGen = 0;
 
   @override
   void dispose() {
+    _undoGuard?.cancel();
     _searchCtl.dispose();
     super.dispose();
   }
@@ -42,20 +47,30 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
     HapticFeedback.mediumImpact(); // brief §4.3: dismiss-to-trash
     await moveToTrash(ref, n);
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        // v1.4.1: висит 30 с и сам исчезает (поле: 5 с не дочитывали)
-        key: const Key('trash-undo-snackbar'),
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 30),
-        content: Text(
-            '«${n.title.isEmpty ? 'Без названия' : n.title}» — в корзине'),
-        action: SnackBarAction(
-          label: 'Отменить',
-          onPressed: () => restoreNote(ref, n),
-        ),
+    final bar = SnackBar(
+      // v1.4.1: висит 30 с и сам исчезает (поле: 5 с не дочитывали)
+      key: const Key('trash-undo-snackbar'),
+      behavior: SnackBarBehavior.floating,
+      duration: const Duration(seconds: 30),
+      content: Text(
+          '«${n.title.isEmpty ? 'Без названия' : n.title}» — в корзине'),
+      action: SnackBarAction(
+        label: 'Отменить',
+        onPressed: () => restoreNote(ref, n),
       ),
     );
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(bar);
+    // На живом устройстве floating-снакбар над bottomNavigationBar не
+    // сворачивается по duration (таймер ScaffoldMessenger сбрасывается
+    // перестройками оверлея). Гарантируем исчезновение явным таймером:
+    // ровно через 30 с, если с тех пор банеров не показывали.
+    _undoGuard?.cancel();
+    final gen = ++_undoGen;
+    _undoGuard = Timer(const Duration(seconds: 30), () {
+      if (!mounted || gen != _undoGen) return;
+      messenger.hideCurrentSnackBar();
+    });
   }
 
   Future<void> _togglePin(NoteRow n) async {
