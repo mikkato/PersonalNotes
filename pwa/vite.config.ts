@@ -2,6 +2,13 @@ import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
+  server: {
+    proxy: {
+      // dev-flow: vite :5173 -> прод-бэкенд (CORS не нужен — прокси same-origin)
+      '/api': { target: 'https://jin.mytolm.ru', changeOrigin: true, secure: true },
+      '/p': { target: 'https://jin.mytolm.ru', changeOrigin: true, secure: true },
+    },
+  },
   plugins: [
     VitePWA({
       registerType: 'autoUpdate',
