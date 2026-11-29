@@ -1,9 +1,11 @@
 package ru.mytolm.personalnotes
 
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Bundle
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.plugin.common.MethodChannel
@@ -14,34 +16,46 @@ import io.flutter.plugin.common.MethodChannel
 // local_auth's BiometricPrompt requires a FragmentActivity host (biometric
 // unlock opt-in), hence FlutterFragmentActivity instead of FlutterActivity.
 //
-// v1.4 «как Bitwarden»: различаем «смартфон блокировали и разблокировали»
-// (ACTION_USER_PRESENT — человек уже доказал право на устройство системным
-// паролем/пальцем → приложение пускаем сразу) от «приложение свернули»
-// (USER_PRESENT не было → просим палец/PIN). Флаг ставится только пока
-// активность на паузе; Flutter забирает его один раз (consumeUnlock).
+// v1.4.1 «как Bitwarden»: различаем «смартфон блокировали и разблокировали»
+// (при возврате пускаем сразу — системный кред уже доказан) от «приложение
+// просто сворачивали» (показываем гейт палец/PIN).
+//
+// Эталонный детектор (engineering brief; сверено с AOSP/Bitwarden/1Password):
+//  • KeyguardManager.addKeyguardLockedStateListener (API 33+) —
+//    авторитетный детектор фронта «keyguard закрылся»: SCREEN_OFF при
+//    face-unlock НЕ приходит (экран не гаснет), а одиночный
+//    isKeyguardLocked() в onPause гоночит (при нажатии питания keyguard
+//    включается ПОСЛЕ onPause).
+//  • ACTION_SCREEN_OFF — фолбэк до API 30 и страховка сверху.
+//  • ACTION_USER_PRESENT — только при isDeviceSecure (на устройствах без
+//    кред-локскрина приходит просто от пробуждения — issuetracker 328028604).
+// Флаг — consume-once latch: Dart дёргает consumeUnlock на resumed только
+// когда MK уже сброшен на паузе, так что ложного «пускаем» не выходит.
 class MainActivity : FlutterFragmentActivity() {
 
-    @Volatile private var paused = false
-    @Volatile private var unlockedWhilePaused = false
+    @Volatile private var deviceWasLocked = false
 
     private val lockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                // успешная разблокировка keyguard'а системным кредом
-                Intent.ACTION_USER_PRESENT -> unlockedWhilePaused = true
-                // экран гас при блокировке устройства (face-unlock может не
-                // погасить экран и не всегда даёт USER_PRESENT — это второй
-                // сигнал «устройство блокировали»); возврат к нам после
-                // SCREEN_OFF возможен только разблокировав смартфон.
-                // Флаг ставим без гейда paused: SCREEN_OFF приходит раньше
-                // onPause, а consumeUnlock Dart дёргает только когда MK уже
-                // сброшен на паузе — ложного «пускаем» не выходит.
-                Intent.ACTION_SCREEN_OFF -> screenOffWhilePaused = true
+                Intent.ACTION_SCREEN_OFF -> deviceWasLocked = true
+                Intent.ACTION_USER_PRESENT -> {
+                    // без кред-локскрина USER_PRESENT = просто пробуждение,
+                    // «доказательства» разблокировки нет — не считаем
+                    val km = context?.getSystemService(Context.KEYGUARD_SERVICE)
+                            as? KeyguardManager
+                    if (km?.isDeviceSecure == true) deviceWasLocked = true
+                }
             }
         }
     }
 
-    @Volatile private var screenOffWhilePaused = false
+    private var keyguardManager: KeyguardManager? = null
+
+    private val keyguardListener =
+        KeyguardManager.KeyguardLockedStateListener { locked ->
+            if (locked) deviceWasLocked = true
+        }
 
     override fun configureFlutterEngine(
         flutterEngine: io.flutter.embedding.engine.FlutterEngine) {
@@ -50,9 +64,12 @@ class MainActivity : FlutterFragmentActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "consumeUnlock" -> {
-                        val v = unlockedWhilePaused || screenOffWhilePaused
-                        unlockedWhilePaused = false
-                        screenOffWhilePaused = false
+                        // tie-breaker: keyguard всё ещё закрыт — это не
+                        // «разблокировали», а «ещё не открыли»
+                        val stillLocked =
+                            keyguardManager?.isKeyguardLocked == true
+                        val v = deviceWasLocked && !stillLocked
+                        deviceWasLocked = false
                         result.success(v)
                     }
                     else -> result.notImplemented()
@@ -60,7 +77,7 @@ class MainActivity : FlutterFragmentActivity() {
             }
     }
 
-    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+    override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Регистрируем на всё время жизни процесса: после гашения экрана
         // активность уходит в onStop, и регистрация только до onStop теряла
@@ -75,27 +92,49 @@ class MainActivity : FlutterFragmentActivity() {
                 registerReceiver(lockReceiver, f)
             }
         } catch (_: Exception) {}
+
+        // авторитетный детектор «keyguard закрылся» (face-unlock экран не
+        // гасит — SCREEN_OFF не приходит; слушатель ловит и этот случай)
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        keyguardManager = km
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            try {
+                km.addKeyguardLockedStateListener(
+                    mainExecutor, keyguardListener)
+            } catch (_: Exception) {}
+        }
+
+        // превью в недавних: API 33+ — системный переключатель снимка
+        // recents, живые скриншоты остаются разрешены
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            try { setRecentsScreenshotEnabled(false) } catch (_: Exception) {}
+        }
     }
 
     override fun onDestroy() {
         try { unregisterReceiver(lockReceiver) } catch (_: Exception) {}
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            try {
+                keyguardManager?.removeKeyguardLockedStateListener(
+                    keyguardListener)
+            } catch (_: Exception) {}
+        }
         super.onDestroy()
     }
 
-    override fun onPause() {
-        // только что свёрнуто — с этого момента ждём USER_PRESENT
-        paused = true
-        // закрытый превью в переключателе приложений: в списке недавних не
-        // видно содержимого (ни заголовков, ни текста заметок).
-        window.setFlags(
-            WindowManager.LayoutParams.FLAG_SECURE,
-            WindowManager.LayoutParams.FLAG_SECURE)
-        super.onPause()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        paused = false
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // фолбэк до API 33: закрытое превью в переключателе приложений по
+        // фокусу окна — надёжнее pause/resume (срабатывает ДО снятия
+        // thumbnail и при возврате тапом по карточке recents)
+        if (android.os.Build.VERSION.SDK_INT < 33) {
+            if (hasFocus) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                window.setFlags(
+                    WindowManager.LayoutParams.FLAG_SECURE,
+                    WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
     }
 }

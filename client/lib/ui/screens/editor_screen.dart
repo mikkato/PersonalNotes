@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pncore/pncore.dart' as core;
 import 'package:re_editor/re_editor.dart';
 import 'package:re_highlight/languages/markdown.dart';
+import 'package:re_highlight/re_highlight.dart' show Mode;
 import 'package:re_highlight/styles/atom-one-dark.dart';
 import 'package:re_highlight/styles/atom-one-light.dart';
 
@@ -17,6 +18,20 @@ import '../../sync/orchestrator.dart';
 import '../../strings.dart';
 import '../widgets/tag_chips.dart';
 import 'history_screen.dart';
+
+/// v1.4.1: язык заметки = правила markdown + ЖИРНАЯ первая строка (название
+/// заметки до первого перевода строки). Реализовано языковым режимом
+/// re_highlight: match с lookbehind `(?<!\n)^` срабатывает только на первой
+/// строке; тема 'strong' (bold) уже есть в atom-one-стилях.
+Mode _pnNoteLang() => Mode(
+      name: 'pn-note',
+      disableAutodetect: true,
+      refs: langMarkdown.refs,
+      contains: [
+        Mode(className: 'strong', match: r'(?<!\n)^[^\n]*'),
+        ...?langMarkdown.contains,
+      ],
+    );
 
 /// Editor: re_editor + markdown highlight + preview toggle + save→debounce→
 /// setNote+sync (design D5/§6). Internal links pn:// get highlight, tap opens.
@@ -276,8 +291,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                         backgroundColor: cs.surface,
                         codeTheme: CodeHighlightTheme(
                           languages: {
-                            'markdown':
-                                CodeHighlightThemeMode(mode: langMarkdown)
+                            'pn-note':
+                                CodeHighlightThemeMode(mode: _pnNoteLang())
                           },
                           theme: dark ? atomOneDarkTheme : atomOneLightTheme,
                         ),
