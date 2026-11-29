@@ -27,7 +27,7 @@ services:
     restart: unless-stopped
     command: replicate
     volumes:
-      - pn-data:/db:ro
+      - pn-data:/db    # не ro: litestream нужен доступ к -shm/-wal (в саму БД не пишет)
       - ./litestream.yml:/etc/litestream.yml:ro
     depends_on: [pnserver]
     logging:
