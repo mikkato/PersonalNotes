@@ -16,6 +16,20 @@ import httpx
 from .crypto import mk_from_password, seal_note, unseal_note
 from .merge import merge
 
+# FLUTTER_M2_DESIGN §4 (409-петля): максимум 2 итерации merge+re-PUT на item
+# за цикл push; после — оставить dirty, записать в conflicted, продолжить.
+MAX_PUSH_RETRIES = 2
+
+
+def _is_network_error(exc: BaseException) -> bool:
+    """Транспортная ошибка (connection refused / timeout / обрыв сокета), НЕ
+    HTTP-статус. HTTPStatusError — это ответ сервера, а не TransportError;
+    OSError — страховка для сырых транспортов (тот же смысл, что
+    «DioException-эквивалент» в dart-порте)."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return False
+    return isinstance(exc, (httpx.TransportError, OSError))
+
 
 def merge_open_meta(base: dict, local: dict, server: dict,
                     local_ts: str, server_ts: str,
@@ -213,48 +227,77 @@ class SyncClient:
 
     # ---- push (§6) ----
     def push(self) -> dict[str, Any]:
-        """Push every dirty item; 409 -> 3-way merge with server item, re-PUT."""
-        report = {"pushed": [], "merged": [], "conflicted": []}
+        """Push every dirty item; 409 -> 3-way merge with server item, re-PUT.
+
+        FLUTTER_M2_DESIGN §4 (409-петля): merge+re-PUT — максимум
+        MAX_PUSH_RETRIES итерации на item; если 409 всё ещё — item остаётся
+        dirty, попадает в report['conflicted'], цикл ИДЁТ ДАЛЬШЕ (не бросает).
+        Транспортная ошибка (не HTTP-статус) — цикл останавливается, push
+        штатно возвращает накопленные ack'и с report['network_error']=True."""
+        report: dict[str, Any] = {"pushed": [], "merged": [],
+                                  "conflicted": [], "network_error": False}
         for item_id in sorted(self.items):
             it = self.items[item_id]
             if not it.dirty:
                 continue
-            payload = {"kind": it.kind, "openMeta": it.open_meta,
-                       "body": it.body}
-            if it.synced_version == 0 and it.version == 0:
-                r = self._http.post("/api/items",
-                                    json={**payload, "id": item_id},
-                                    headers=self._headers())
-                if r.status_code == 409 and r.json().get("error") == "exists":
-                    r = self._http.put(f"/api/items/{item_id}", json=payload,
-                                       headers={**self._headers(),
-                                                "If-Match": "0"})
-            else:
-                r = self._http.put(f"/api/items/{item_id}", json=payload,
-                                   headers={**self._headers(),
-                                            "If-Match": str(it.synced_version)})
-            if r.status_code == 200 or r.status_code == 201:
-                self._ack(item_id, r.json())
-                report["pushed"].append(item_id)
-                continue
-            if r.status_code == 409:
-                server = r.json()["server"]
-                # 409 answer carries the FULL server item -> deletion-aware merge
-                merged = self._merge_with_server(item_id, server,
-                                                 full_remote=True)
-                if merged["flags"].get("textConflict"):
-                    report["conflicted"].append(item_id)
-                else:
-                    report["merged"].append(item_id)
+            try:
                 payload = {"kind": it.kind, "openMeta": it.open_meta,
                            "body": it.body}
-                r2 = self._http.put(f"/api/items/{item_id}", json=payload,
-                                    headers={**self._headers(),
-                                             "If-Match": str(it.synced_version)})
-                r2.raise_for_status()
-                self._ack(item_id, r2.json())
-                continue
-            r.raise_for_status()
+                if it.synced_version == 0 and it.version == 0:
+                    r = self._http.post("/api/items",
+                                        json={**payload, "id": item_id},
+                                        headers=self._headers())
+                    if r.status_code == 409 and r.json().get("error") == "exists":
+                        r = self._http.put(f"/api/items/{item_id}",
+                                           json=payload,
+                                           headers={**self._headers(),
+                                                    "If-Match": "0"})
+                else:
+                    r = self._http.put(f"/api/items/{item_id}", json=payload,
+                                       headers={**self._headers(),
+                                                "If-Match":
+                                                    str(it.synced_version)})
+                if r.status_code == 200 or r.status_code == 201:
+                    self._ack(item_id, r.json())
+                    report["pushed"].append(item_id)
+                    continue
+                if r.status_code != 409:
+                    r.raise_for_status()
+                # 409-петля: merge+re-PUT, не более MAX_PUSH_RETRIES итераций
+                resolved = False
+                conflict = False
+                for _ in range(MAX_PUSH_RETRIES):
+                    server = r.json()["server"]
+                    # 409 answer carries the FULL server item -> deletion-aware
+                    # merge
+                    merged = self._merge_with_server(item_id, server,
+                                                     full_remote=True)
+                    conflict = bool(merged["flags"].get("textConflict"))
+                    payload = {"kind": it.kind, "openMeta": it.open_meta,
+                               "body": it.body}
+                    r = self._http.put(f"/api/items/{item_id}", json=payload,
+                                       headers={**self._headers(),
+                                                "If-Match":
+                                                    str(it.synced_version)})
+                    if r.status_code == 200 or r.status_code == 201:
+                        self._ack(item_id, r.json())
+                        resolved = True
+                        break
+                    if r.status_code != 409:
+                        r.raise_for_status()
+                if not resolved:
+                    # ретраи исчерпаны: оставить dirty, запомнить конфликт,
+                    # продолжить со следующим item (контракт §4).
+                    it.dirty = True
+                    report["conflicted"].append(item_id)
+                    continue
+                (report["conflicted"] if conflict
+                 else report["merged"]).append(item_id)
+            except Exception as exc:
+                if _is_network_error(exc):
+                    report["network_error"] = True
+                    break
+                raise
         return report
 
     def _merge_with_server(self, item_id: str, server: dict,
@@ -376,7 +419,8 @@ class SyncClient:
         p = self.push()
         q = self.pull()
         p2 = self.push() if any(self.items[i].dirty for i in self.items) else \
-            {"pushed": [], "merged": [], "conflicted": []}
+            {"pushed": [], "merged": [], "conflicted": [],
+             "network_error": False}
         return {"push": p, "push2": p2, "pull": q, "cursor": self.cursor}
 
     # ---- export ----

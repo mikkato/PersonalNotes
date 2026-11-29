@@ -150,4 +150,68 @@ function defaultKv(): KVStore {
   return memStore();
 }
 
+// ---- GAP-6: sync retry with exponential backoff ----
+export interface SyncRetryOptions {
+  /** Called for each (re)attempt; returns null when there is nothing to sync. */
+  syncNow(): Promise<unknown>;
+  onError?(e: unknown): void;
+  /** Injectable for tests; defaults to global setTimeout/clearTimeout. */
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (h: unknown) => void;
+  baseMs?: number;
+  capMs?: number;
+}
+
+/**
+ * Simple exponential-backoff retry loop around syncNow (GAP-6): on failure
+ * schedule the next attempt at baseMs·2^n (5s, 10s, 20s, …) capped at capMs
+ * (5 min); any success resets the schedule. Only one attempt/timer is ever
+ * in flight. No EventSource/SSE — polling fallback only (deferred scope).
+ */
+export function createSyncRetry(o: SyncRetryOptions): { trigger(): void; cancel(): void } {
+  const setTimer = o.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+  const clearTimer = o.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
+  const baseMs = o.baseMs ?? 5_000;
+  const capMs = o.capMs ?? 300_000;
+  let failures = 0;
+  let timer: unknown = null;
+  let inFlight = false;
+
+  const attempt = async (): Promise<void> => {
+    if (inFlight) return;
+    inFlight = true;
+    timer = null;
+    try {
+      await o.syncNow();
+      failures = 0; // success resets the backoff
+    } catch (e) {
+      failures++;
+      o.onError?.(e);
+      const delay = Math.min(baseMs * 2 ** (failures - 1), capMs);
+      if (timer === null) timer = setTimer(() => void attempt(), delay);
+    } finally {
+      inFlight = false;
+    }
+  };
+
+  return {
+    /** Kick an attempt now; if a retry timer is pending, restart from baseMs. */
+    trigger() {
+      if (timer !== null) {
+        clearTimer(timer);
+        timer = null;
+        failures = 0;
+      }
+      void attempt();
+    },
+    cancel() {
+      if (timer !== null) {
+        clearTimer(timer);
+        timer = null;
+      }
+      failures = 0;
+    },
+  };
+}
+
 export { STATE_KEY };

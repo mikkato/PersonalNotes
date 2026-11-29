@@ -171,9 +171,12 @@ def _register_body(d):
         claimed = Invite.objects.filter(pk=inv.pk, used_by__isnull=True).update(
             used_by=user)
         if claimed == 0:
-            # гонка: инвайт захватил параллельный register — откатываем user
+            # гонка: инвайт захватил параллельный register — откатываем user.
+            # NIT (SECURITY): единый ответ с обычным использованным инвайтом
+            # (403 'invite used or expired') — гонка не должна отличаться
+            # от нормального пути (нет oracle на конкуренцию за инвайт).
             transaction.set_rollback(True)
-            return _err("invite already claimed", 409)
+            return _err("invite used or expired", 403)
         if inv.expires_at <= timezone.now():
             transaction.set_rollback(True)
             return _err("invite used or expired", 403)
@@ -537,16 +540,20 @@ def item_revert(request, item_id):
     if rev is None:
         return _err("revision not found", 404)
     if_match = request.headers.get("If-Match")
-    if if_match is not None:
-        try:
-            base = int(if_match)
-        except ValueError:
-            return _err("If-Match must be an int")
-        if base != it.version:
-            return _err("conflict", 409, server=_conflict_payload(it))
+    if if_match is None:
+        # MAJOR (SECURITY, PROTOCOL §4): mutate-операции требуют If-Match —
+        # revert не исключение (тот же бранч, что item_detail PUT, 428).
+        # Flutter уже шлёт If-Match на revert; PWA revert не использует.
+        return _err("If-Match required", 428)
+    try:
+        base = int(if_match)
+    except ValueError:
+        return _err("If-Match must be an int")
+    if base != it.version:
+        return _err("conflict", 409, server=_conflict_payload(it))
     with transaction.atomic():
         it.refresh_from_db()
-        if if_match is not None and int(if_match) != it.version:
+        if int(if_match) != it.version:
             return _err("conflict", 409, server=_conflict_payload(it))
         it.cipher_body = bytes(rev.body)
         it.open_meta = rev.open_meta or {}
@@ -685,13 +692,24 @@ def events(request):
                 lambda: Change.objects.filter(user_id=uid).order_by("-seq")
                 .values_list("seq", flat=True).first() or 0)()
             yield f"event: hello\ndata: {last}\n\n"
+            # MINOR (SECURITY): пере-проверка живости сессии не реже чем
+            # каждые 25 c на ЛЮБОЙ итерации цикла — насыщенный change-фид
+            # не доходит до ветки TimeoutError, и без монотонного гейта
+            # проверка случалась только на пинг-такте.
+            last_alive = time.monotonic()
             while True:
+                if time.monotonic() - last_alive > 25:
+                    last_alive = time.monotonic()
+                    if not await sync_to_async(_session_alive)():
+                        yield "event: revoked\ndata: {}\n\n"
+                        return
                 try:
                     seq = await asyncio.wait_for(q.get(), timeout=25)
                     yield f"event: change\ndata: {seq}\n\n"
                 except asyncio.TimeoutError:
-                    # пере-проверка на каждом пинге (~25 c): отзыв сессии
+                    # пере-проверка на каждом пинг-такте (~25 c): отзыв сессии
                     # (recovery-reset / revoke / reuse-detect) обрывает стрим.
+                    last_alive = time.monotonic()
                     if not await sync_to_async(_session_alive)():
                         yield "event: revoked\ndata: {}\n\n"
                         return

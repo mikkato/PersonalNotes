@@ -8,7 +8,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { ApiClient, ApiError } from '../src/lib/api';
 import { SyncClient, verifierHex } from '../src/lib/sync';
-import { SyncStore, memStore } from '../src/lib/store';
+import { SyncStore, memStore, STATE_KEY } from '../src/lib/store';
 import { sealNote, unsealNote, ulid } from '../src/lib/crypto';
 import { merge } from '../src/lib/merge';
 
@@ -400,5 +400,110 @@ describe('E2EE handshake helpers', () => {
     const { text, meta } = unsealNote(id, MK, env);
     const m = merge({ text, meta, updatedAt: 'x' }, { text, meta, updatedAt: 'y' }, { text, meta, updatedAt: 'z' });
     expect(m.text).toBe('hello world');
+  });
+});
+
+// ---- GAP-4: push must never abort the batch on per-item conflicts ----
+function serverPayload(s: SItem): Record<string, unknown> {
+  return {
+    id: s.id, kind: s.kind, openMeta: s.openMeta, body: s.body,
+    version: s.version, seq: 0, deleted: s.deleted, publishedSlug: null,
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: s.updatedAt,
+  };
+}
+
+describe('push resilience (GAP-4)', () => {
+  it('3-way fight (second 409): bounded retries, item left dirty + conflicted, batch continues, flush happened', async () => {
+    const fight = sync.newNote('base A', META);
+    const other1 = sync.newNote('note one', META);
+    const other2 = sync.newNote('note two', META);
+    await sync.push(); // all clean on server v1
+    // remote edit lands → next local PUT gets 409; AND a third device keeps
+    // winning, so even the merge+re-PUT is met with another 409 (frozen server item).
+    server.remoteEdit(fight.id, sealNote(fight.id, MK, 'base A remote', META), {});
+    const frozen = { ...server.items.get(fight.id)! };
+    const putCalls: number[] = [];
+    const fetch2 = (async (url: string | URL, init?: RequestInit) => {
+      const u = new URL(String(url), 'http://test');
+      if (u.pathname === `/api/items/${fight.id}` && (init?.method ?? '') === 'PUT') {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        putCalls.push(Number(headers['If-Match']));
+        return mkRes(409, { error: 'conflict', server: serverPayload(frozen) });
+      }
+      return server.fetchImpl()(url as string, init);
+    }) as typeof fetch;
+    const api2 = new ApiClient({ baseUrl: 'http://test', fetchImpl: fetch2, secureStore: memStore(), hintStore: memStore() });
+    api2.access = 'a0';
+    const kv = memStore();
+    const s2 = new SyncStore(kv);
+    for (const it of store.items.values()) s2.items.set(it.id, { ...it });
+    const sync2 = new SyncClient(api2, s2, 'test@example.com', MK);
+    sync2.setNote(fight.id, 'base A local', META);
+    sync2.setNote(other1.id, 'note one edited', META);
+    sync2.setNote(other2.id, 'note two edited', META);
+    const rep = await sync2.push(); // must NOT throw
+    expect(rep.conflicted).toEqual([fight.id]);
+    expect(rep.pushed).toEqual(expect.arrayContaining([other1.id, other2.id]));
+    // bounded: initial PUT + exactly 2 merge+re-PUT iterations
+    expect(putCalls.length).toBe(3);
+    expect(s2.items.get(fight.id)!.dirty).toBe(true); // left in the queue
+    expect(s2.items.get(other1.id)!.dirty).toBe(false);
+    // flush happened: reload from the SAME kv shows the earlier acks persisted
+    const s3 = new SyncStore(kv);
+    s3.load();
+    expect(s3.items.get(other1.id)?.dirty).toBe(false);
+    expect(s3.items.get(other2.id)?.dirty).toBe(false);
+    expect(s3.items.get(fight.id)?.dirty).toBe(true);
+  });
+
+  it('transport throw mid-batch: push returns, earlier acks persisted, rest stays queued', async () => {
+    const a = sync.newNote('note a', META);
+    const b = sync.newNote('note b', META);
+    const c = sync.newNote('note c', META);
+    const kv = memStore();
+    const s2 = new SyncStore(kv);
+    for (const it of store.items.values()) s2.items.set(it.id, { ...it });
+    // ULID sort order is arbitrary → transport-fail the SECOND push attempt:
+    // whatever it is, exactly one earlier item earned an ack that must persist.
+    let posts = 0;
+    const fetch2 = (async (url: string | URL, init?: RequestInit) => {
+      const u = new URL(String(url), 'http://test');
+      if (u.pathname === '/api/items' && (init?.method ?? '') === 'POST') {
+        posts++;
+        if (posts === 2) throw new TypeError('Failed to fetch'); // transport-class failure
+      }
+      return server.fetchImpl()(url as string, init);
+    }) as typeof fetch;
+    const api2 = new ApiClient({ baseUrl: 'http://test', fetchImpl: fetch2, secureStore: memStore(), hintStore: memStore() });
+    api2.access = 'a0';
+    const sync2 = new SyncClient(api2, s2, 'test@example.com', MK);
+    const rep = await sync2.push(); // resolves, does NOT reject
+    expect(rep.pushed.length).toBe(1);
+    expect(s2.dirtyCount()).toBe(2); // failing item + the rest stay queued
+    // GAP-4 core: finally-flush persisted the ack earned BEFORE the throw
+    const s3 = new SyncStore(kv);
+    s3.load();
+    expect(s3.items.get(rep.pushed[0]!)?.dirty).toBe(false);
+    expect(s3.items.get(rep.pushed[0]!)?.syncedVersion).toBe(1);
+    const remaining = [a, b, c].filter((i) => i.id !== rep.pushed[0]!);
+    expect(remaining.every((i) => s3.items.get(i.id)?.dirty)).toBe(true);
+    void c;
+  });
+
+  it('failedDecrypts persist across reload; legacy v:1 snapshot without the field loads (GAP-5)', () => {
+    const kv = memStore();
+    const s = new SyncStore(kv);
+    s.failedDecrypts.add('NOTE-X');
+    s.flush();
+    expect((JSON.parse(kv.getItem(STATE_KEY)!) as Record<string, unknown>).failedDecrypts).toEqual(['NOTE-X']);
+    const s2 = new SyncStore(kv);
+    s2.load();
+    expect([...s2.failedDecrypts]).toEqual(['NOTE-X']);
+    // back-compat: snapshot written before GAP-5 has no failedDecrypts at all
+    kv.setItem(STATE_KEY, JSON.stringify({ v: 1, items: [], ghosts: [], cursor: 3 }));
+    const s3 = new SyncStore(kv);
+    s3.load();
+    expect(s3.cursor).toBe(3);
+    expect(s3.failedDecrypts.size).toBe(0);
   });
 });

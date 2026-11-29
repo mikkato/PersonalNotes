@@ -12,6 +12,7 @@
 import asyncio
 import base64
 import datetime as dt
+import types
 
 import jwt as pyjwt
 import pytest
@@ -102,6 +103,29 @@ def test_put_bad_if_match_still_400_and_stale_409(client, invite):
     assert r.status_code == 200 and r.json()["version"] == 2
 
 
+def test_revert_without_if_match_is_428(client, invite):
+    """MINOR (SECURITY): revert — mutate-операция, If-Match ОБЯЗАТЕЛЕН
+    (как PUT): нет заголовка -> 428, тело/версия не тронуты (Flutter шлёт
+    If-Match на revert, client.dart:125-128 — клиент менять не нужно)."""
+    data = register(client, invite)
+    it, h, x = _make_item(client, data)
+    r = client.put(f"/api/items/{it['id']}", {"body": x},
+                   content_type="application/json", HTTP_IF_MATCH="1", **h)
+    assert r.status_code == 200   # версия 2, revision 1 доступна
+    r = client.post(f"/api/items/{it['id']}/revert", {"toVersion": 1},
+                    content_type="application/json", **h)
+    assert r.status_code == 428
+    assert r.json()["error"] == "If-Match required"
+    assert client.get("/api/items", **h).json()["items"][0]["version"] == 2
+    # stale If-Match -> 409, корректный -> 200
+    r = client.post(f"/api/items/{it['id']}/revert", {"toVersion": 1},
+                    content_type="application/json", HTTP_IF_MATCH="99", **h)
+    assert r.status_code == 409 and "server" in r.json()
+    r = client.post(f"/api/items/{it['id']}/revert", {"toVersion": 1},
+                    content_type="application/json", HTTP_IF_MATCH="2", **h)
+    assert r.status_code == 200 and r.json()["version"] == 3
+
+
 # ---------- 3. SSE: revoked-сессия не должна держать стрим ----------
 
 def _sid_of(access: str) -> str:
@@ -152,12 +176,71 @@ def test_sse_stream_ends_when_session_revoked(client, invite, monkeypatch):
             assert b"event: revoked" in chunk
 
 
+def test_sse_busy_feed_rechecks_session_via_monotonic_gate(client, invite, monkeypatch):
+    """MINOR (SECURITY): насыщенный change-фид не доходит до ветки
+    TimeoutError — монотонный гейт (>25 c с прошлой проверки) обязан
+    пере-проверить сессию на ЛЮБОЙ итерации и оборвать стрим (event: revoked).
+    Если гейта нет — до TimeoutError дело не дойдёт никогда, и отзыв
+    сессии не будет замечен."""
+    import asgiref.sync as asy
+    from core import views as V
+    data = register(client, invite)
+    resp = client.get(f"/api/events?access={data['access']}")
+    assert resp.status_code == 200
+    _sid_of(data["access"])
+
+    monkeypatch.setenv("DJANGO_ALLOW_ASYNC_UNSAFE", "1")
+    # сценарий живости сессии: 1-я проверка — жива, 2-я — отозвана.
+    # Интерцептируем именно _session_alive (имя функции из events());
+    # hello-запрос Change — это <lambda>, он идёт как есть.
+    alive_script = [True, False]
+    def fake_s2a(fn, *a, **kw):
+        async def wrapper(*args, **kwargs):
+            if getattr(fn, "__name__", "") == "_session_alive":
+                return alive_script.pop(0)
+            return fn(*args, **kwargs)
+        return wrapper
+    monkeypatch.setattr(asy, "sync_to_async", fake_s2a)
+
+    # busy feed: wait_for мгновенно отдаёт seq — TimeoutError не наступит.
+    async def fake_wait_for(coro, timeout):
+        coro.close()
+        return 1
+    monkeypatch.setattr(asyncio, "wait_for", fake_wait_for)
+
+    # часы прыгают на 26 c за итерацию -> монотонный гейт >25 c срабатывает
+    # на каждой итерации, даже когда очередь занята.
+    state = {"t": 1000.0}
+    def jumping():
+        state["t"] += 26.0
+        return state["t"]
+    monkeypatch.setattr(V, "time", types.SimpleNamespace(monotonic=jumping))
+
+    async def consume():
+        chunks = []
+        it = resp.streaming_content.__aiter__()
+        while len(chunks) < 10:          # лимит: без гейта цикл бесконечен
+            try:
+                chunks.append(await it.__anext__())
+            except StopAsyncIteration:
+                break
+        return chunks
+
+    chunks = asyncio.run(consume())
+    assert b"event: hello" in chunks[0]
+    assert b"event: change" in chunks[1]        # живая итерация гейт прошла
+    assert b"event: revoked" in chunks[2]       # на отзыве — стоп, без пинга
+    assert len(chunks) == 3
+    assert not alive_script                     # обе проверки реально были
+
+
 # ---------- 4. register: TOCTOU на инвайта + verifier hex ----------
 
-def test_register_race_second_claimer_gets_409(client, invite, monkeypatch):
+def test_register_race_second_claimer_gets_403(client, invite, monkeypatch):
     """Симуляция гонки: параллельный register захватил инвайт между
     create_user и условным UPDATE. Условный UPDATE (used_by IS NULL) обязан
-    дать 409 и откатить созданного пользователя."""
+    дать единый 403 'invite used or expired' (как обычный использованный
+    инвайт — нет oracle на гонку) и откатить созданного пользователя."""
     from core.models import UserManager
     orig = UserManager.create_user
 
@@ -173,8 +256,8 @@ def test_register_race_second_claimer_gets_409(client, invite, monkeypatch):
         "inviteCode": invite.code, "email": "race@example.com",
         "password": PW, "deviceName": "n", "platform": ""},
         content_type="application/json")
-    assert r.status_code == 409
-    assert "error" in r.json()
+    assert r.status_code == 403
+    assert r.json()["error"] == "invite used or expired"
     # транзакция откачена — пользователь не создан
     assert not User.objects.filter(email="race@example.com").exists()
 

@@ -127,6 +127,89 @@ def test_login_ok(srv):
     assert c.access_token == "tok"
 
 
+def test_push_409_loop_exhausts_leaves_dirty_and_continues(srv):
+    """FLUTTER_M2_DESIGN §4 (409-петля): merge+re-PUT максимум 2 итерации;
+    второй 409 — item остаётся dirty и попадает в conflicted, ЦИКЛ идёт
+    дальше и следующий item пушится штатно (ничего не бросается)."""
+    conflict_id = "01CONFLICT0000000000000A"
+    later_id = "01LATERITEM000000000000B"
+
+    # сервер держит конфликтный item и при КАЖДОМ PUT на него bumped-ит
+    # версию -> If-Match вечно не совпадает -> merge+re-PUT гарантированно
+    # упирается в 409 на обеих итерациях.
+    other = make_client(srv)
+    srv.items[conflict_id] = {
+        "id": conflict_id, "kind": "note", "openMeta": {},
+        "body": seal_note(conflict_id, other.mk, "server text", META),
+        "version": 5, "updatedAt": "2026-01-01T00:00:00.000Z"}
+
+    def bumping(request: httpx.Request) -> httpx.Response:
+        if (request.method == "PUT"
+                and request.url.path == f"/api/items/{conflict_id}"):
+            cur = srv.items[conflict_id]
+            cur = {**cur, "version": cur["version"] + 1}
+            srv.items[conflict_id] = cur
+            return httpx.Response(409, json={"error": "conflict",
+                                             "server": cur})
+        return srv.handle(request)
+
+    c = SyncClient("http://test", EMAIL, password=PW, pat=PAT,
+                   transport=httpx.MockTransport(bumping))
+    c.new_note(conflict_id, "local edit", META)
+    c.new_note(later_id, "later item", META)
+
+    rep = c.push()                               # не бросает
+    assert conflict_id in rep["conflicted"]
+    assert conflict_id not in rep["pushed"] and conflict_id not in rep["merged"]
+    assert c.items[conflict_id].dirty is True    # остался dirty
+    assert rep.get("network_error") is False
+    # ЛАЙТЕР в том же батче протолкнулся (цикл продолжился)
+    assert rep["pushed"] == [later_id]
+    assert c.items[later_id].dirty is False
+
+
+def test_push_transport_error_stops_batch_returns_partial_acks(srv):
+    """Транспортный сбой (не HTTP-статус) в середине батча: push НЕ бросает,
+    возвращает накопленные ack'и и network_error=True; последующие items не
+    пушатся."""
+    first_id = "01FIRSTOKK000000000000A1"
+    second_id = "01SECONDXX000000000000B2"
+    third_id = "01THIRDDON000000000000C3"
+    boom = {"fired": False}
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        # у нового item первая попытка — POST /api/items (id в теле, не в URL)
+        if (second_id.encode() in (request.content or b"")
+                and not boom["fired"]):
+            boom["fired"] = True
+            raise httpx.ConnectError("connection refused")
+        return srv.handle(request)
+
+    c = SyncClient("http://test", EMAIL, password=PW, pat=PAT,
+                   transport=httpx.MockTransport(flaky))
+    c.new_note(first_id, "first", META)
+    c.new_note(second_id, "second", META)
+    c.new_note(third_id, "third", META)
+
+    rep = c.push()                               # не бросает
+    assert rep["pushed"] == [first_id]           # частичные ack'и живы
+    assert second_id not in rep["pushed"] and third_id not in rep["pushed"]
+    assert rep["network_error"] is True
+    assert c.items[first_id].dirty is False      # ack'нутый не стал dirty
+    assert c.items[second_id].dirty is True
+    assert c.items[third_id].dirty is True       # до него дело не дошло
+
+
+def test_push_http_status_error_still_raises(srv):
+    """Регресс семантики: HTTP-статус (не 409, не транспорт) — как раньше,
+    летит вверх (network_error не про него)."""
+    c = make_client(srv)
+    c.new_note(ITEM, "x", META)
+    c.items[ITEM].synced_version = 7   # PUT по несуществующему id -> 404
+    with pytest.raises(httpx.HTTPStatusError):
+        c.push()
+
+
 def test_push_pull_roundtrip(srv):
     c1 = make_client(srv)
     c1.new_note(ITEM, "hello world", META)

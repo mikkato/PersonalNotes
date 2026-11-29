@@ -116,6 +116,19 @@ class FakeTransport implements Transport {
   }
 }
 
+/// Transport поверх произвольного sync-хука (может бросить TransportError).
+class _HookTransport implements Transport {
+  final Resp Function(Call c) hook;
+  _HookTransport(this.hook);
+  @override
+  Future<Resp> request(String method, String path,
+      {Map<String, String>? headers,
+      Map<String, dynamic>? jsonBody,
+      Map<String, String>? query}) async {
+    return hook(Call(method, path, headers ?? {}, jsonBody, query ?? {}));
+  }
+}
+
 SyncClient makeClient(FakeServer srv, {String? patOverride}) {
   final c = SyncClient('http://test', email,
       password: null, pat: patOverride ?? pat, transport: FakeTransport(srv));
@@ -155,6 +168,92 @@ void main() {
     c.setMk(Uint8List(32));
     await c.login();
     expect(c.accessToken, 'tok');
+  });
+
+  test('409 loop exhausts: item stays dirty + conflicted, batch continues',
+      () async {
+    // FLUTTER_M2_DESIGN §4 (409-петля): merge+re-PUT максимум 2 итерации;
+    // второй 409 — item остаётся dirty и попадает в conflicted, цикл идёт
+    // дальше и следующий item пушится штатно (ничего не бросается).
+    const conflictId = '01CONFLICT0000000000000A';
+    const laterId = '01LATERITEM000000000000B';
+
+    // сервер при КАЖДОМ PUT на конфликтный item bumped-ит версию -> If-Match
+    // вечно не совпадает -> merge+re-PUT упирается в 409 на обеих итерациях.
+    final other = makeClient(srv);
+    srv.items[conflictId] = {
+      'id': conflictId,
+      'kind': 'note',
+      'openMeta': <String, dynamic>{},
+      'body': sealNote(conflictId, other.mk, 'server text', meta),
+      'version': 5,
+      'updatedAt': '2026-01-01T00:00:00.000Z',
+    };
+    final srv0 = srv;
+    final bumping = _HookTransport((c) {
+      if (c.method == 'PUT' && c.path == '/api/items/$conflictId') {
+        final cur = {...srv0.items[conflictId]!,
+          'version': (srv0.items[conflictId]!['version'] as int) + 1};
+        srv0.items[conflictId] = cur;
+        return Resp(409, {'error': 'conflict', 'server': cur});
+      }
+      return srv0.handle(c);
+    });
+    final c = SyncClient('http://test', email, pat: pat, transport: bumping);
+    c.setMk(Uint8List.fromList(List.generate(32, (i) => (i * 31 + 7) & 0xFF)));
+    c.newNote(conflictId, 'local edit', meta);
+    c.newNote(laterId, 'later item', meta);
+
+    final rep = await c.push(); // не бросает
+    expect(rep['conflicted'], contains(conflictId));
+    expect(rep['pushed'], isNot(contains(conflictId)));
+    expect(rep['merged'], isNot(contains(conflictId)));
+    expect(c.items[conflictId]!.dirty, isTrue); // остался dirty
+    expect(rep['network_error'], false);
+    // ЛАЙТЕР в том же батче протолкнулся (цикл продолжился)
+    expect(rep['pushed'], [laterId]);
+    expect(c.items[laterId]!.dirty, isFalse);
+  });
+
+  test('transport error mid-batch: partial acks + network_error, no throw',
+      () async {
+    // Транспортный сбой (не HTTP-статус) в середине батча: push НЕ бросает,
+    // возвращает накопленные ack'и и network_error=true; последующие items
+    // не пушатся.
+    const firstId = '01FIRSTOKK000000000000A1';
+    const secondId = '01SECONDXX000000000000B2';
+    const thirdId = '01THIRDDON000000000000C3';
+    var boom = false;
+    final flaky = _HookTransport((cl) {
+      // у нового item первая попытка — POST /api/items (id в теле, не в URL)
+      if (cl.body != null && cl.body!['id'] == secondId && !boom) {
+        boom = true;
+        throw TransportError('connection refused');
+      }
+      return srv.handle(cl);
+    });
+    final c = SyncClient('http://test', email, pat: pat, transport: flaky);
+    c.setMk(Uint8List.fromList(List.generate(32, (i) => (i * 31 + 7) & 0xFF)));
+    c.newNote(firstId, 'first', meta);
+    c.newNote(secondId, 'second', meta);
+    c.newNote(thirdId, 'third', meta);
+
+    final rep = await c.push(); // не бросает
+    expect(rep['pushed'], [firstId]); // частичные ack'и живы
+    expect(rep['network_error'], true);
+    expect(c.items[firstId]!.dirty, isFalse); // ack'нутый не стал dirty
+    expect(c.items[secondId]!.dirty, isTrue);
+    expect(c.items[thirdId]!.dirty, isTrue); // до него дело не дошло
+  });
+
+  test('HTTP status error (non-409) still raises — network_error is not it',
+      () async {
+    // Регресс семантики: HTTP-статус (не 409, не транспорт) — как раньше,
+    // летит вверх (network_error не про него).
+    final c = makeClient(srv);
+    c.newNote(item, 'x', meta);
+    c.items[item]!.syncedVersion = 7; // PUT по несуществующему id -> 404
+    expect(() => c.push(), throwsA(isA<HttpError>()));
   });
 
   test('push/pull roundtrip', () async {

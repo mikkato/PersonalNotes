@@ -30,8 +30,18 @@ class HttpTransport implements Transport {
       req.headers['content-type'] = 'application/json';
       req.body = jsonEncode(jsonBody);
     }
-    final streamed = await _client.send(req);
-    final resp = await http.Response.fromStream(streamed);
+    final http.StreamedResponse streamed;
+    final http.Response resp;
+    try {
+      streamed = await _client.send(req);
+      resp = await http.Response.fromStream(streamed);
+    } on TransportError {
+      rethrow;
+    } catch (e) {
+      // SocketException / ClientException / timeout — сетевой сбой, НЕ
+      // HTTP-ответ: нормализуем в TransportError (push вернёт network_error).
+      throw TransportError(e);
+    }
     dynamic body;
     try {
       body = resp.body.isEmpty ? null : jsonDecode(resp.body);

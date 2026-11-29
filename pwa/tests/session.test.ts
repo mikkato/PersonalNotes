@@ -3,7 +3,7 @@
  * drain on sync; recovery-kit path rebuilds the client from MK hex (§1).
  */
 import { describe, it, expect, vi } from 'vitest';
-import { createSession } from '../src/lib/session';
+import { createSession, createSyncRetry } from '../src/lib/session';
 import { memStore, type KVStore } from '../src/lib/store';
 import { unsealNote, bytesToHex } from '../src/lib/crypto';
 
@@ -121,5 +121,77 @@ describe('session wiring', () => {
       vi.mocked(document.createElement).mockRestore?.();
       vi.restoreAllMocks();
     }
+  });
+});
+
+describe('sync retry backoff (GAP-6)', () => {
+  it('failure schedules 5s/10s/20s… capped 5min; success resets; cancel stops', async () => {
+    const timers: Array<{ fn: () => void; ms: number }> = [];
+    let fail = true;
+    let attempts = 0;
+    const retry = createSyncRetry({
+      syncNow: async () => {
+        attempts++;
+        if (fail) throw new Error('offline');
+      },
+      setTimer: (fn, ms) => {
+        timers.push({ fn, ms });
+        return timers.length - 1;
+      },
+      clearTimer: () => undefined,
+    });
+    retry.trigger();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(attempts).toBe(1);
+    expect(timers.at(-1)!.ms).toBe(5_000);
+    // fire the retry three more times, all failing → exponential
+    for (const [, expected] of [1, 2].map((i) => [i, 5_000 * 2 ** i])) {
+      timers.at(-1)!.fn();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(timers.at(-1)!.ms).toBe(expected);
+    }
+    expect(attempts).toBe(3);
+    // success resets the counter
+    fail = false;
+    timers.at(-1)!.fn();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(attempts).toBe(4);
+    expect(timers.length).toBe(3); // no new timer after success
+    // next failure starts again from base 5s
+    fail = true;
+    retry.trigger();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(timers.at(-1)!.ms).toBe(5_000);
+    // cap at 5 minutes
+    const retryBig = createSyncRetry({
+      syncNow: async () => {
+        throw new Error('down');
+      },
+      setTimer: (fn, ms) => {
+        timers.push({ fn, ms });
+        return timers.length - 1;
+      },
+      clearTimer: () => undefined,
+    });
+    retryBig.trigger();
+    await Promise.resolve();
+    await Promise.resolve();
+    for (let i = 0; i < 8; i++) {
+      timers.at(-1)!.fn();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    expect(timers.at(-1)!.ms).toBe(300_000); // 5·2^7=640s → capped to 5min
+    retryBig.cancel();
+    const before = timers.length;
+    retryBig.trigger();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(timers.length).toBe(before + 1);
+    expect(timers.at(-1)!.ms).toBe(5_000); // cancel reset the backoff
   });
 });
