@@ -14,6 +14,8 @@ import { mountTagChips } from './components/TagChips';
 import { mountNoteEditor } from './components/NoteEditorPlaceholder';
 import { mountStatusBar } from './components/StatusBar';
 import { mountEl } from './lib/dom';
+import { createSession } from './lib/session';
+import { mountLoginPanel } from './components/LoginPanel';
 
 // theme before first paint of panes
 const theme = initTheme();
@@ -30,8 +32,24 @@ const chips = mountTagChips(shell.panes.list);
 mountNoteEditor(shell.panes.editor);
 const status = mountStatusBar(shell.panes.nav);
 status.update({ online: navigator.onLine, queued: 0, conflicts: 0, synced: false });
-window.addEventListener('online', () => status.update({ online: true, queued: 0, conflicts: 0, synced: false }));
-window.addEventListener('offline', () => status.update({ online: false, queued: 0, conflicts: 0, synced: false }));
+
+// E2EE session: login gates the app; sync drives the status bar.
+const session = createSession({ baseUrl: '' }, {
+  onStatus: (s) => status.update(s),
+  onError: (e) => console.warn('[pn] sync error', e),
+});
+if (!session.api.loggedIn) {
+  mountLoginPanel(shell.panes.editor, session, () => {
+    // session established; sync callbacks keep the status bar live
+  });
+} else {
+  void session.syncNow().catch((e) => console.warn('[pn] resume sync failed', e));
+}
+window.addEventListener('online', () => {
+  status.update({ online: true, queued: session.store.dirtyCount(), conflicts: 0, synced: false });
+  void session.syncNow().catch((e) => console.warn('[pn] reconnect sync failed', e));
+});
+window.addEventListener('offline', () => status.update({ online: false, queued: session.store.dirtyCount(), conflicts: 0, synced: false }));
 
 // hash routing (§8.2): #/folder/<id>/note/<id>
 export function parseHash(hash: string): { folderId?: string; noteId?: string } {
