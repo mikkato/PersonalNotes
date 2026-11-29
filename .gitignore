@@ -8,3 +8,4 @@ staticfiles/
 keystore/
 server/litestream.yml
 client/windows/
+android/build/
