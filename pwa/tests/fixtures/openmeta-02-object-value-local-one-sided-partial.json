@@ -1,0 +1,40 @@
+{
+ "name": "object-value-local-one-sided-partial",
+ "base": {
+  "cfg": {
+   "mode": "grid",
+   "theme": {
+    "fg": "black"
+   }
+  }
+ },
+ "local": {
+  "cfg": {
+   "mode": "list",
+   "theme": {
+    "fg": "black",
+    "bg": "white"
+   }
+  }
+ },
+ "server": {
+  "cfg": {
+   "mode": "grid",
+   "theme": {
+    "fg": "black"
+   }
+  }
+ },
+ "localTs": "2026-01-05",
+ "serverTs": "2026-01-02",
+ "fullRemote": false,
+ "expected": {
+  "cfg": {
+   "mode": "list",
+   "theme": {
+    "fg": "black",
+    "bg": "white"
+   }
+  }
+ }
+}

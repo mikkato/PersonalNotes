@@ -44,8 +44,8 @@
   "meta": {
    "title": "t",
    "tags": [],
-   "pinned": false,
-   "folderId": "01REMOTEFOLDER0000000000",
+   "pinned": true,
+   "folderId": "01LOCALFOLDER000000000000",
    "markdown": true,
    "trashedAt": null,
    "deleted": false

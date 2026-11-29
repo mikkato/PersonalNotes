@@ -1,8 +1,9 @@
 /**
  * 3-way merge conformance: the SAME canonical vectors as pncore-py
- * (pn-core/vectors/merge-*.json, generator pncore/py/gen_vectors.py) — copied
- * verbatim into tests/fixtures/. The TS port must match pncore byte-for-byte,
- * including the §5.3 LWW quirk and diff3 conflict-marker spacing.
+ * (pn-core/vectors/merge-*.json + openmeta-*.json, generator
+ * pncore/py/gen_vectors.py) — copied verbatim into tests/fixtures/. The TS
+ * port must match pncore byte-for-byte, including §5.3 side-updatedAt LWW
+ * (tie -> remote) and diff3 conflict-marker spacing.
  */
 import { describe, it, expect } from 'vitest';
 import { merge, mergeTags, mergeOpenMeta, tokenize } from '../src/lib/merge';
@@ -22,8 +23,30 @@ import v12 from './fixtures/merge-12-deleted-one-side.json';
 import v13 from './fixtures/merge-13-deleted-both.json';
 import v14 from './fixtures/merge-14-insert-vs-delete.json';
 import v15 from './fixtures/merge-15-multiline-conflict.json';
+import v16 from './fixtures/merge-16-lww-remote-newer.json';
+import v17 from './fixtures/merge-17-lww-tie-remote.json';
+import v18 from './fixtures/merge-18-lww-local-newer.json';
 
-const VECTOR_FILES = [v01, v02, v03, v04, v05, v06, v07, v08, v09, v10, v11, v12, v13, v14, v15];
+import om01 from './fixtures/openmeta-01-object-value-equal.json';
+import om02 from './fixtures/openmeta-02-object-value-local-one-sided-partial.json';
+import om03 from './fixtures/openmeta-03-object-local-delete-server-unchanged.json';
+import om04 from './fixtures/openmeta-04-object-fullremote-server-delete-untouched.json';
+import om05 from './fixtures/openmeta-05-object-value-tie-server.json';
+
+const VECTOR_FILES = [v01, v02, v03, v04, v05, v06, v07, v08, v09, v10, v11, v12, v13, v14, v15, v16, v17, v18];
+
+const OM_VECTOR_FILES = [om01, om02, om03, om04, om05];
+
+interface OmVector {
+  name: string;
+  base: Record<string, unknown>;
+  local: Record<string, unknown>;
+  server: Record<string, unknown>;
+  localTs: string;
+  serverTs: string;
+  fullRemote: boolean;
+  expected: Record<string, unknown>;
+}
 
 interface Side {
   text: string;
@@ -67,6 +90,16 @@ describe('mergeTags (§5.2)', () => {
     expect(mergeTags(['gone'], [], [])).toEqual([]);
     expect(mergeTags(['x'], [], ['x'])).toEqual(['x']);
   });
+});
+
+describe('pncore canonical openMeta vectors (§6 B3.1, structural values)', () => {
+  for (const raw of OM_VECTOR_FILES) {
+    const v = raw as unknown as OmVector;
+    it(`mergeOpenMeta: ${v.name}`, () => {
+      const got = mergeOpenMeta(v.base, v.local, v.server, v.localTs, v.serverTs, v.fullRemote);
+      expect(got).toEqual(v.expected);
+    });
+  }
 });
 
 describe('mergeOpenMeta (§6 + Rev 1.1 R1.1-2)', () => {

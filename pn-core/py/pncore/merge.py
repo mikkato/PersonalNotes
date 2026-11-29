@@ -142,10 +142,11 @@ def merge_tags(base: list[str], local: list[str], remote: list[str]) -> list[str
     return out
 
 
-def _lww(base: dict, local: dict, remote: dict, field: str, default: Any = None) -> Any:
-    lu = local.get("updatedAt") or ""
-    ru = remote.get("updatedAt") or ""
-    src = local if lu > ru else remote  # equality -> remote
+def _lww(local: dict, remote: dict, field: str, default: Any,
+         local_updated: str, remote_updated: str) -> Any:
+    """§5.3 LWW by the SIDE updatedAt stamps (not meta dicts, which never
+    carry one). Tie -> remote."""
+    src = local if local_updated > remote_updated else remote  # equality -> remote
     return src.get(field, default)
 
 
@@ -165,14 +166,17 @@ def merge(base: dict[str, Any], local: dict[str, Any],
     if nconf:
         flags["textConflict"] = True
 
+    lu = local.get("updatedAt") or ""
+    ru = remote.get("updatedAt") or ""
+
     meta: dict[str, Any] = {}
     meta["title"] = text.split("\n", 1)[0]
     meta["tags"] = merge_tags(bmeta.get("tags") or [], lmeta.get("tags") or [],
                               rmeta.get("tags") or [])
     for f in _LWW_FIELDS:
-        meta[f] = _lww(bmeta, lmeta, rmeta, f,
+        meta[f] = _lww(lmeta, rmeta, f,
                        {"pinned": False, "folderId": None, "markdown": True,
-                        "trashedAt": None}[f])
+                        "trashedAt": None}[f], lu, ru)
 
     ld, rd = bool(lmeta.get("deleted")), bool(rmeta.get("deleted"))
     if ld and rd:
@@ -185,8 +189,6 @@ def merge(base: dict[str, Any], local: dict[str, Any],
     else:
         meta["deleted"] = False
 
-    lu = local.get("updatedAt") or ""
-    ru = remote.get("updatedAt") or ""
     updated_at = lu if lu > ru else ru  # tie -> identical strings anyway
 
     return {"text": text, "meta": meta, "updatedAt": updated_at, "flags": flags}

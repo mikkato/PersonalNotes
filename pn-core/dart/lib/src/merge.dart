@@ -158,11 +158,12 @@ int _cmpRunes(String x, String y) {
   return xr.length - yr.length;
 }
 
-Object? _lww(Map base, Map local, Map remote, String field,
-    [Object? default_]) {
-  final lu = (local['updatedAt'] as String?) ?? '';
-  final ru = (remote['updatedAt'] as String?) ?? '';
-  final src = lu.compareTo(ru) > 0 ? local : remote; // equality -> remote
+Object? _lww(Map local, Map remote, String field, Object? default_,
+    String localUpdated, String remoteUpdated) {
+  // §5.3: LWW by the SIDE updatedAt stamps (meta dicts never carry one).
+  final src = localUpdated.compareTo(remoteUpdated) > 0
+      ? local
+      : remote; // equality -> remote
   return src.containsKey(field) ? src[field] : default_;
 }
 
@@ -206,8 +207,10 @@ MergeResult merge(Map<String, dynamic> base, Map<String, dynamic> local,
     'markdown': true,
     'trashedAt': null,
   };
+  final lu = (local['updatedAt'] as String?) ?? '';
+  final ru = (remote['updatedAt'] as String?) ?? '';
   for (final f in lwwFields) {
-    meta[f] = _lww(bmeta, lmeta, rmeta, f, defaults[f]);
+    meta[f] = _lww(lmeta, rmeta, f, defaults[f], lu, ru);
   }
 
   final ld = _truthy(lmeta['deleted']), rd = _truthy(rmeta['deleted']);
@@ -222,8 +225,6 @@ MergeResult merge(Map<String, dynamic> base, Map<String, dynamic> local,
     meta['deleted'] = false;
   }
 
-  final lu = (local['updatedAt'] as String?) ?? '';
-  final ru = (remote['updatedAt'] as String?) ?? '';
   final updatedAt = lu.compareTo(ru) > 0 ? lu : ru; // tie -> identical anyway
 
   return MergeResult(text: text, meta: meta, updatedAt: updatedAt, flags: flags);

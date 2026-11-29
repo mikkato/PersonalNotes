@@ -17,8 +17,10 @@ export default defineConfig({
         name: 'PersonalNotes',
         short_name: 'Notes',
         description: 'Self-hosted E2EE notes — folders, tags, offline-first',
+        lang: 'ru',
+        dir: 'ltr',
         theme_color: '#2f6fed',
-        background_color: '#f7f7f5',
+        background_color: '#17171a',
         display: 'standalone',
         start_url: '/',
         icons: [

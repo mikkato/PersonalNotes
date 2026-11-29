@@ -50,7 +50,19 @@
   text-align: center;
 }
 
-.pn-login input {
+/* Stripe-style visible labels над полями */
+.pn-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.pn-field__label {
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}
+
+.pn-field input {
+  width: 100%;
   height: 40px;
   padding-inline: var(--sp-3);
   font: inherit;
@@ -61,11 +73,40 @@
   border-radius: var(--r-md);
   transition: border-color var(--dur-fast) var(--ease);
 }
-.pn-login input::placeholder { color: var(--text-muted); }
-.pn-login input:focus {
-  outline: none;
+.pn-field input::placeholder { color: var(--text-muted); }
+.pn-field input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+/* пароль + глазок показать/скрыть */
+.pn-field__pw {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.pn-field__pw input { padding-inline-end: 44px; }
+.pn-eye {
+  all: unset;
+  position: absolute;
+  inset-inline-end: var(--sp-1);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  cursor: pointer;
+  color: var(--text-muted);
+  border-radius: var(--r-sm);
+}
+.pn-eye:hover { color: var(--text-secondary); }
+.pn-eye:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.pn-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
 }
 
 .pn-submit {
@@ -81,21 +122,92 @@
   cursor: pointer;
   transition: filter var(--dur-fast) var(--ease);
 }
-.pn-submit:hover:not(:disabled) { filter: brightness(1.07); }
-.pn-submit:active:not(:disabled) { filter: brightness(0.95); }
+.pn-submit:hover:not(:disabled) { filter: brightness(0.92); }
+.pn-submit:active:not(:disabled) { filter: brightness(0.88); }
 .pn-submit:disabled { opacity: 0.65; cursor: progress; }
+.pn-submit:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.pn-login__links {
+  display: flex;
+  justify-content: center;
+  gap: var(--sp-2);
+}
 
 .pn-toggle {
   all: unset;
   align-self: center;
   font-size: var(--fs-sm);
-  color: var(--accent);
+  color: var(--accent-text);
   cursor: pointer;
   padding: var(--sp-1) var(--sp-2);
   border-radius: var(--r-sm);
 }
 .pn-toggle:hover { text-decoration: underline; }
 .pn-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* честное уведомление после регистрации (pendingNotice) */
+.pn-notice {
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--warn) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  border-radius: var(--r-md);
+  padding: var(--sp-2) var(--sp-3);
+}
+
+/* модалка «Код восстановления?» */
+.pn-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: var(--sp-4);
+  background: rgb(0 0 0 / 0.45);
+}
+.pn-modal {
+  width: min(360px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-6);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-2);
+  color: var(--text-primary);
+}
+.pn-modal h2 {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 650;
+}
+.pn-modal p {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  line-height: var(--lh-ui);
+}
+.pn-modal__close {
+  align-self: flex-end;
+  all: unset;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--accent-text);
+  cursor: pointer;
+  padding: var(--sp-1) var(--sp-3);
+  border-radius: var(--r-sm);
+}
+.pn-modal__close:hover { text-decoration: underline; }
+.pn-modal__close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* мобильные тап-таргеты ≥44px (§8.1, <768px) */
+@media (max-width: 767px) {
+  .pn-field input,
+  .pn-submit { height: 44px; }
+  .pn-toggle { min-height: 44px; display: inline-flex; align-items: center; }
+  .pn-eye { width: 44px; height: 44px; }
+}
 
 .pn-error {
   font-size: var(--fs-sm);

@@ -18,6 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from pncore.crypto import mk_from_password  # noqa: E402
 from pncore.merge import merge  # noqa: E402
+from pncore.sync import merge_open_meta  # noqa: E402
 
 VECTORS_DIR = Path(__file__).resolve().parents[1] / "vectors"
 VECTORS_DIR.mkdir(parents=True, exist_ok=True)
@@ -71,7 +72,7 @@ CASES: list[dict] = [
          base={"text": "t", "meta": m(tags=["x", "y", "z"]), "updatedAt": "2026-01-01T00:00:00.000Z"},
          local={"text": "t", "meta": m(tags=["x", "z"]), "updatedAt": "2026-01-02T00:00:00.000Z"},
          remote={"text": "t", "meta": m(tags=["z"]), "updatedAt": "2026-01-03T00:00:00.000Z"}),
-    # 9. pinned LWW (local newer), folderId LWW remote newer
+    # 9. pinned LWW (local newer -> local wins), folderId LWW (local newer)
     dict(name="meta-lww",
          base={"text": "t", "meta": m(pinned=False, folderId=None), "updatedAt": "2026-01-01T00:00:00.000Z"},
          local={"text": "t", "meta": m(pinned=True, folderId="01LOCALFOLDER000000000000"), "updatedAt": "2026-01-05T00:00:00.000Z"},
@@ -106,6 +107,64 @@ CASES: list[dict] = [
          base={"text": "line one\nline two\nline three\n", "meta": m(), "updatedAt": "2026-01-01T00:00:00.000Z"},
          local={"text": "line one LOCAL\nline two\nline three\n", "meta": m(), "updatedAt": "2026-01-02T00:00:00.000Z"},
          remote={"text": "line one REMOTE\nline two edited\nline three\n", "meta": m(), "updatedAt": "2026-01-03T00:00:00.000Z"}),
+    # 16. §5.3 LWW all three fields, REMOTE newer -> remote values win
+    dict(name="lww-remote-newer",
+         base={"text": "t", "meta": m(pinned=False, folderId=None, markdown=True), "updatedAt": "2026-01-01T00:00:00.000Z"},
+         local={"text": "t", "meta": m(pinned=False, folderId="01LOCALFOLDER000000000000", markdown=True), "updatedAt": "2026-01-02T00:00:00.000Z"},
+         remote={"text": "t", "meta": m(pinned=True, folderId="01REMOTEFOLDER0000000000", markdown=False), "updatedAt": "2026-01-04T00:00:00.000Z"}),
+    # 17. §5.3 LWW all three fields, updatedAt tie -> remote wins (contract)
+    dict(name="lww-tie-remote",
+         base={"text": "t", "meta": m(pinned=False, folderId=None, markdown=True), "updatedAt": "2026-01-01T00:00:00.000Z"},
+         local={"text": "t", "meta": m(pinned=False, folderId="01LOCALFOLDER000000000000", markdown=True), "updatedAt": "2026-01-04T00:00:00.000Z"},
+         remote={"text": "t", "meta": m(pinned=True, folderId="01REMOTEFOLDER0000000000", markdown=False), "updatedAt": "2026-01-04T00:00:00.000Z"}),
+    # 18. §5.3 LWW all three fields, LOCAL newer -> local values win (incl. markdown)
+    dict(name="lww-local-newer",
+         base={"text": "t", "meta": m(pinned=False, folderId=None, markdown=True), "updatedAt": "2026-01-01T00:00:00.000Z"},
+         local={"text": "t", "meta": m(pinned=True, folderId="01LOCALFOLDER000000000000", markdown=False), "updatedAt": "2026-01-06T00:00:00.000Z"},
+         remote={"text": "t", "meta": m(pinned=False, folderId="01REMOTEFOLDER0000000000", markdown=True), "updatedAt": "2026-01-04T00:00:00.000Z"}),
+]
+
+# openMeta (§6 / B3.1 merge_open_meta, incl. Rev 1.1 R1.1-2 full_remote).
+# Values include nested objects/arrays so ports MUST compare structurally.
+OM_CASES: list[dict] = [
+    # object value present on all sides, structurally equal -> keep local value
+    dict(name="object-value-equal",
+         base={"cfg": {"mode": "grid", "cols": 2, "hist": [1, 2]}},
+         local={"cfg": {"mode": "grid", "cols": 2, "hist": [1, 2]}, "k": 1},
+         server={"cfg": {"mode": "grid", "cols": 2, "hist": [1, 2]}},
+         localTs="2026-01-02", serverTs="2026-01-05", fullRemote=False,
+         expected=None),
+    # one-sided LOCAL change of a nested object value, server value equals
+    # base, local newer -> conflict branch LWW resolves to the local edit
+    dict(name="object-value-local-one-sided-partial",
+         base={"cfg": {"mode": "grid", "theme": {"fg": "black"}}},
+         local={"cfg": {"mode": "list", "theme": {"fg": "black", "bg": "white"}}},
+         server={"cfg": {"mode": "grid", "theme": {"fg": "black"}}},
+         localTs="2026-01-05", serverTs="2026-01-02", fullRemote=False,
+         expected=None),
+    # local DELETES an object key; server value structurally equals base
+    # (different instance) -> the local deletion survives
+    dict(name="object-local-delete-server-unchanged",
+         base={"cfg": {"mode": "grid"}, "k": 1},
+         local={"k": 1},
+         server={"cfg": {"mode": "grid"}, "k": 1},
+         localTs="2026-01-02", serverTs="2026-01-05", fullRemote=False,
+         expected=None),
+    # full_remote: SERVER deletes an object key; local value structurally
+    # equals base (different instance) -> server deletion survives
+    dict(name="object-fullremote-server-delete-untouched",
+         base={"cfg": {"mode": "grid", "hist": [1]}, "k": 1},
+         local={"cfg": {"mode": "grid", "hist": [1]}, "k": 1},
+         server={"k": 1},
+         localTs="2026-01-02", serverTs="2026-01-05", fullRemote=True,
+         expected=None),
+    # differing object values on both sides -> LWW by ts, tie -> server
+    dict(name="object-value-tie-server",
+         base={"cfg": {"a": 1}},
+         local={"cfg": {"a": 2}},
+         server={"cfg": {"a": 3}},
+         localTs="2026-01-04", serverTs="2026-01-04", fullRemote=False,
+         expected=None),
 ]
 
 MK_VECTORS = [
@@ -116,7 +175,7 @@ MK_VECTORS = [
 
 
 def main() -> None:
-    for old in VECTORS_DIR.glob("merge-*.json"):
+    for old in list(VECTORS_DIR.glob("merge-*.json")) + list(VECTORS_DIR.glob("openmeta-*.json")):
         old.unlink()
     for i, case in enumerate(CASES, 1):
         exp = merge(case["base"], case["local"], case["remote"])
@@ -126,6 +185,21 @@ def main() -> None:
                "expected": {"text": exp["text"], "meta": exp["meta"],
                             "updatedAt": exp["updatedAt"], "flags": exp["flags"]}}
         path = VECTORS_DIR / f"merge-{i:02d}-{case['name']}.json"
+        path.write_text(json.dumps(vec, ensure_ascii=False, indent=1) + "\n",
+                        encoding="utf-8")
+        print("wrote", path.name)
+
+    for i, case in enumerate(OM_CASES, 1):
+        exp = merge_open_meta(case["base"], case["local"], case["server"],
+                              case["localTs"], case["serverTs"],
+                              full_remote=case["fullRemote"])
+        vec = {"name": case["name"],
+               "base": case["base"], "local": case["local"],
+               "server": case["server"],
+               "localTs": case["localTs"], "serverTs": case["serverTs"],
+               "fullRemote": case["fullRemote"],
+               "expected": exp}
+        path = VECTORS_DIR / f"openmeta-{i:02d}-{case['name']}.json"
         path.write_text(json.dumps(vec, ensure_ascii=False, indent=1) + "\n",
                         encoding="utf-8")
         print("wrote", path.name)
