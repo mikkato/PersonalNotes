@@ -49,6 +49,7 @@ dependencies:
   flutter_slidable: ^5.2.0
   archive: ^4.7.1
   file_picker: ^8.3.7
+  local_auth: 2.3.0
 
 dev_dependencies:
   flutter_test:

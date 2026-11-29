@@ -4,12 +4,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../crypto/biometric_unlock.dart';
 import '../../crypto/kit.dart';
 import '../../crypto/session.dart';
 import '../../state/api_provider.dart';
 import '../../state/providers.dart';
 import '../recover_flow.dart';
 import '../shell.dart';
+import '../user_error.dart';
 import 'kit_screen.dart';
 
 /// Unlock: password → mkFromPassword in isolate (compute), spinner
@@ -59,6 +61,12 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
     try {
       final mk = await CryptoIsolate.mkFromPassword(email, _pw.text);
       await ref.read(mkSessionProvider).setMk(mk);
+      // Opted in? Re-arm the biometric copy of the MK after every *successful
+      // password* unlock (spec: mk_unlock only ever comes from a real
+      // password-unlocked session).
+      if (await ref.read(daoProvider).metaGet('biometric_unlock') == '1') {
+        await ref.read(mkSessionProvider).storeBiometricMk(mk);
+      }
       // BLOCKER-1: re-issue access/refresh on every unlock (server checks pw;
       // the same MK derivation proves it). Refresh lives in secure storage.
       try {
@@ -69,24 +77,64 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       } catch (_) {
         // offline unlock still works; orchestrator rotates refresh on demand
       }
-      if (!mounted) return;
-      await ref.read(notesProvider.notifier).refresh();
-      if (!mounted) return;
-      ref.read(lockedProvider.notifier).state = false;
-      Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute(builder: (_) => const ShellScreen()), (_) => false);
-      // kick a background sync after unlock
-      ref.read(orchestratorProvider).syncNow();
-      // D6 deterministic trigger: first unlock + server says kit missing →
-      // Recovery Kit wizard (only on an explicit created:false response;
-      // network errors must NOT nag).
-      unawaited(_maybeShowKitScreen(email));
+      await _finishUnlock(email);
     } catch (e) {
       _shake.forward(from: 0);
       if (mounted) setState(() => _error = 'Не удалось разблокировать');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// Biometric / device-PIN path (opt-in, v1): system challenge → mk_unlock
+  /// from secure storage → exactly the same post-unlock flow as password.
+  /// The password field below always remains the fallback.
+  Future<void> _unlockBiometric() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await ref.read(biometricUnlockProvider).ensureAuthenticated();
+      final session = ref.read(mkSessionProvider);
+      final mk = await session.readBiometricMk();
+      if (mk == null) {
+        // flag set but bytes gone/stale (keystore wiped, reinstall of data):
+        // silently clear the opt-in and fall back to the password path.
+        await ref.read(daoProvider).metaDelete('biometric_unlock');
+        ref.invalidate(canBiometricUnlockProvider);
+        if (!mounted) return;
+        setState(() => _busy = false);
+        return;
+      }
+      await session.setMk(mk);
+      final email = ref.read(emailProvider);
+      if (email == null) return;
+      await _finishUnlock(email, biometric: true);
+    } catch (e) {
+      _shake.forward(from: 0);
+      if (mounted) setState(() => _error = userError(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// Shared post-unlock flow: notes refresh → locked=false → Shell → bg sync
+  /// (+ first-unlock kit offer on the password path only — the biometric
+  /// path never re-derives from the password, so kit nagging stays on pw).
+  Future<void> _finishUnlock(String email, {bool biometric = false}) async {
+    if (!mounted) return;
+    await ref.read(notesProvider.notifier).refresh();
+    if (!mounted) return;
+    ref.read(lockedProvider.notifier).state = false;
+    Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const ShellScreen()), (_) => false);
+    // kick a background sync after unlock
+    ref.read(orchestratorProvider).syncNow();
+    // D6 deterministic trigger: first unlock + server says kit missing →
+    // Recovery Kit wizard (only on an explicit created:false response;
+    // network errors must NOT nag).
+    if (!biometric) unawaited(_maybeShowKitScreen(email));
   }
 
   Future<void> _maybeShowKitScreen(String email) async {
@@ -129,6 +177,10 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
 
   @override
   Widget build(BuildContext context) {
+    // spec 4: button visible only when the opt-in flag is set AND the device
+    // can authenticate; unknown yet (loading) => no button, no flicker later.
+    final canBio =
+        ref.watch(canBiometricUnlockProvider).valueOrNull == true;
     // brief §2.5: back on the unlock gate exits the app (nothing to go back to)
     return PopScope(
       canPop: false,
@@ -148,6 +200,16 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
+                      // Password field + button below remain the fallback.
+                      if (canBio && !_busy) ...[
+                        FilledButton.icon(
+                          key: const Key('unlock-biometric'),
+                          onPressed: _unlockBiometric,
+                          icon: const Icon(Icons.fingerprint),
+                          label: const Text('Разблокировать по пальцу или PIN'),
+                        ),
+                        const SizedBox(height: 16),
+                      ],
                       TextField(
                         key: const Key('unlock-password'),
                         controller: _pw,

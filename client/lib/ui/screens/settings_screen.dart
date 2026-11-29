@@ -1,10 +1,72 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../crypto/biometric_unlock.dart';
 import '../../state/providers.dart';
 import '../../sync/orchestrator.dart';
 import '../user_error.dart';
 import 'export_screen.dart';
+
+/// Biometric / device-PIN opt-in tile (spec 6). Settings lives behind the
+/// gate, so the current session is already password-unlocked — mk_unlock is
+/// captured from the live MK after one confirming system challenge. Enabling
+/// without a live MK (edge case) is refused.
+class BiometricUnlockTile extends ConsumerWidget {
+  const BiometricUnlockTile({super.key});
+
+  Future<void> _toggle(
+      BuildContext context, WidgetRef ref, bool enable) async {
+    final dao = ref.read(daoProvider);
+    final session = ref.read(mkSessionProvider);
+    try {
+      // Both directions prompt the system sheet (spec: enabling AND disabling
+      // require proof the human holds the device).
+      await ref.read(biometricUnlockProvider).ensureAuthenticated();
+      if (enable) {
+        final mk = session.mk;
+        if (mk == null) {
+          throw const BiometricAuthFailed('no-session');
+        }
+        await session.storeBiometricMk(mk);
+        await dao.metaSet('biometric_unlock', '1');
+      } else {
+        await dao.metaDelete('biometric_unlock');
+        await session.wipeBiometricMk();
+      }
+    } catch (e) {
+      debugPrint('biometric toggle failed: $e');
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(userError(e))));
+      }
+      return;
+    }
+    ref.invalidate(biometricEnabledProvider);
+    ref.invalidate(canBiometricUnlockProvider);
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final supported =
+        ref.watch(deviceSupportsBiometricsProvider).valueOrNull ?? false;
+    if (!supported) {
+      return const ListTile(
+        key: Key('biometric-unlock-tile'),
+        title: Text('Разблокировка по пальцу или PIN'),
+        subtitle: Text('Устройство не поддерживает'),
+      );
+    }
+    final enabled = ref.watch(biometricEnabledProvider).valueOrNull ?? false;
+    return SwitchListTile(
+      key: const Key('biometric-unlock-tile'),
+      title: const Text('Разблокировка по пальцу или PIN'),
+      subtitle: const Text(
+          'MK хранится в защищённом хранилище устройства; пароль остаётся запасным путём'),
+      value: enabled,
+      onChanged: (v) => _toggle(context, ref, v),
+    );
+  }
+}
 
 /// Settings (design §6): theme light/dark/AMOLED, font size, line length,
 /// preview lines, device name, sync status/cursor, logout.
@@ -104,6 +166,8 @@ class SettingsScreen extends ConsumerWidget {
                 onPressed: () => ref.read(orchestratorProvider).syncNow(),
                 child: const Text('Синхронизировать')),
           ),
+          const Divider(),
+          const BiometricUnlockTile(),
           const Divider(),
           ListTile(
             key: const Key('export-archive-entry'),
