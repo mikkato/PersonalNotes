@@ -375,7 +375,10 @@ class _HttpErrorOnSecondPut implements core.Transport {
     }
     if (method == 'PUT' || method == 'POST') {
       puts++;
-      if (path.endsWith('02BB00000000000000000002')) {
+      // v1.4: push создаёт element через POST /api/items (id в jsonBody),
+      // обновляет через PUT /api/items/<id> — ловим обе дороги для 02BB
+      final id = jsonBody?['id'] ?? path;
+      if ('$id'.endsWith('02BB00000000000000000002')) {
         throw core.HttpError(500, {'error': 'boom'});
       }
       return core.Resp(200, {

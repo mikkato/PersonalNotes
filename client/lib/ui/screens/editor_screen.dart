@@ -22,7 +22,10 @@ import 'history_screen.dart';
 /// setNote+sync (design D5/§6). Internal links pn:// get highlight, tap opens.
 class EditorScreen extends ConsumerStatefulWidget {
   final String noteId;
-  const EditorScreen({super.key, required this.noteId});
+  /// v1.4: false (default) = open in read mode; true = straight to the editor
+  /// (e.g. pencil tap from the list).
+  final bool startEditing;
+  const EditorScreen({super.key, required this.noteId, this.startEditing = false});
 
   @override
   ConsumerState<EditorScreen> createState() => _EditorScreenState();
@@ -35,6 +38,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
   bool _loading = true;
   bool _preview = false;
   bool _dirtyLocal = false;
+  // v1.4: просмотр vs редактирование. Открытие заметки = просмотр (карандаш
+  // включает правку); пустая/новая заметка сразу в редакторе.
+  bool _editing = false;
   Timer? _debounce;
   // ref is unusable inside dispose() (Riverpod 2.6); capture it while alive
   SyncOrchestrator? _orch;
@@ -89,6 +95,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
       _row = row;
       _loading = false;
       _ctl.text = row?.text ?? '';
+      // пустая (в т.ч. только что созданная) — сразу редактор; с текстом — просмотр
+      _editing = widget.startEditing || (row?.text ?? '').isEmpty;
     });
     // Any controller change after the initial load is a local edit — typing
     // through CodeEditor AND programmatic edits (tests) mark the buffer dirty.
@@ -183,34 +191,62 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
               ? row.title
               : 'Без названия'),
           actions: [
-            IconButton(
-              key: const Key('preview-toggle'),
-              tooltip: 'Предпросмотр',
-              icon: Icon(_preview ? Icons.edit : Icons.visibility_outlined),
-              onPressed: () => setState(() => _preview = !_preview),
-            ),
-            IconButton(
-              tooltip: 'История',
-              icon: const Icon(Icons.history),
-              onPressed: () => Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => HistoryScreen(noteId: widget.noteId))),
-            ),
-            IconButton(
-              tooltip: 'Сохранить',
-              icon: const Icon(Icons.save_outlined),
-              onPressed: () {
-                _debounce?.cancel();
-                _save();
-              },
-            ),
+            if (!_editing) ...[
+              // v1.4 просмотр: карандаш включает правку, копирование — в буфер
+              IconButton(
+                key: const Key('note-edit'),
+                tooltip: 'Редактировать',
+                icon: const Icon(Icons.edit_outlined),
+                onPressed: () => setState(() => _editing = true),
+              ),
+              IconButton(
+                key: const Key('note-copy'),
+                tooltip: 'Скопировать',
+                icon: const Icon(Icons.copy_outlined),
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: _ctl.text));
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Скопировано')));
+                },
+              ),
+              IconButton(
+                tooltip: 'История',
+                icon: const Icon(Icons.history),
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => HistoryScreen(noteId: widget.noteId))),
+              ),
+            ] else ...[
+              IconButton(
+                key: const Key('preview-toggle'),
+                tooltip: 'Предпросмотр',
+                icon: Icon(_preview ? Icons.edit : Icons.visibility_outlined),
+                onPressed: () => setState(() => _preview = !_preview),
+              ),
+              IconButton(
+                tooltip: 'История',
+                icon: const Icon(Icons.history),
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => HistoryScreen(noteId: widget.noteId))),
+              ),
+              IconButton(
+                tooltip: 'Сохранить',
+                icon: const Icon(Icons.save_outlined),
+                onPressed: () {
+                  _debounce?.cancel();
+                  _save();
+                },
+              ),
+            ],
           ],
         ),
         body: Column(
           children: [
             ConflictBanner(hasConflict: conflict),
             Expanded(
-              child: _preview
+              child: (!_editing || _preview)
                   ? SingleChildScrollView(
+                      key: const Key('note-view'),
                       restorationId: 'editorPreview/${widget.noteId}',
                       padding: const EdgeInsets.all(16),
                       child: MarkdownBody(data: _ctl.text),
@@ -250,11 +286,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
             ),
             // brief §2.6 FROZEN: markdown toolbar rides above the IME via
             // AnimatedPadding(viewInsets.bottom), 48dp row of 40dp icons.
-            _MarkdownToolbar(
-              onWrap: (mark) => _applyMark(mark),
-              onList: () => _insertPrefix('- '),
-              onCheck: () => _insertPrefix('- [ ] '),
-            ),
+            // v1.4: toolbar only in the editing mode (view = clean screen).
+            if (_editing && !_preview)
+              _MarkdownToolbar(
+                onWrap: (mark) => _applyMark(mark),
+                onList: () => _insertPrefix('- '),
+                onCheck: () => _insertPrefix('- [ ] '),
+              ),
           ],
         ),
       ),

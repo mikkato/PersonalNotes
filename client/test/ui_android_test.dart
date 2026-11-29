@@ -221,7 +221,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(UncontrolledProviderScope(
         container: container,
-        child: MaterialApp(home: EditorScreen(noteId: nid))));
+        child: MaterialApp(home: EditorScreen(noteId: nid, startEditing: true))));
     await tester.pumpAndSettle();
     // PopScope<Object?> — exact byType(PopScope) wouldn't match the generic
     // instantiation, so predicate-match the raw type.

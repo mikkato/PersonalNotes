@@ -197,8 +197,11 @@ void main() {
     expect(container.read(lockedProvider), isFalse);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     await tester.pump();
-    expect(container.read(lockedProvider), isTrue,
-        reason: 'paused must re-lock the UI');
+    // v1.4 контракт: на паузе MK уходит из памяти, но витрину закрывает
+    // решение на resumed (телефон могли блокировать и разблокировать —
+    // тогда пустим без челленджа).
+    expect(container.read(lockedProvider), isFalse,
+        reason: 'pause must NOT decide the gate anymore (v1.4)');
     expect(session.mk, isNull, reason: 'MK must leave memory');
     expect(mem['pn.mkHex'], isNotNull,
         reason: 'pn.mk stays for background WorkManager sync');
@@ -207,6 +210,12 @@ void main() {
     await tester.pump();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    // нет native-канала «pn/device» (MissingPluginException ⇒ deviceUnlocked
+    // = false) → возврат в свёрнутое приложение требует гейт
+    expect(container.read(lockedProvider), isTrue,
+        reason: 'resume without device-unlock must open the gate');
   });
 
   // ---------- ФИЧА 2c: постоянный unlock-гейт на старте ----------
@@ -456,7 +465,7 @@ void main() {
         child: MaterialApp(home: Scaffold(body: ShellScreen()))));
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.byKey(Key('settings-entry')), findsOneWidget);
-    expect(find.text('PersonalNotes'), findsOneWidget);
+    expect(find.text('Заметки'), findsOneWidget);
     await tester.tap(find.byKey(Key('settings-entry')));
     await tester.pumpAndSettle();
     expect(find.byKey(Key('settings-list')), findsOneWidget);

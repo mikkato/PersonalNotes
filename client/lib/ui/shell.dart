@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -27,6 +30,10 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
   int _rail = 0; // 0 notes, 1 trash, 2 tags, 3 folders, 4 settings
   String? _selectedId;
 
+  /// v1.4 «как Bitwarden»: native-канал «был ли телефон заблокирован и
+  /// разблокирован, пока мы стояли на паузе».
+  static const _device = MethodChannel('pn/device');
+
   @override
   void initState() {
     super.initState();
@@ -45,22 +52,49 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // trigger (b): resume from paused (design §4)
+    // v1.4 «как Bitwarden» (решение на RESUME, не на паузе):
+    //  • телефон блокировали и разблокировали (native видел USER_PRESENT /
+    //    SCREEN_OFF) — системный кред уже доказан, пускаем сразу к заметкам;
+    //  • приложение просто сворачивали — открываем гейт (auto-челлендж
+    //    палец/PIN, пароль как запасной путь).
+    // На паузе роняем MK из памяти сразу (в secure storage он живёт и для
+    // WorkManager-пуша); решение о витрине — на resumed.
     if (state == AppLifecycleState.resumed) {
-      ref.read(orchestratorProvider).syncNow();
+      unawaited(_onResumed());
       return;
     }
-    // v1.2 «автоблокировка»: любое ≠ resumed (paused/hidden/inactive), кроме
-    // detached — роняем MK из памяти и закрываем витрину. RootGate слушает
-    // lockedProvider и пушит UnlockScreen; pn.mk в secure storage остаётся
-    // (фоновый WorkManager-синк не ломается).
     if (state == AppLifecycleState.detached) return;
-    // Гейд: подтверждение device-PIN/пароля поднимает keyguard и ставит
-    // приложение на паузу — это НЕ уход пользователя. Без гейда лок убивал
-    // живой challenge (mk null ⇒ 'no-session', тумблер биометрии не включался).
+    // челлендж в момент паузы (подтверждение device-PIN вешает keyguard) —
+    // не трогаем ничего, флоу разблокировки сам дойдёт до конца
     if (ref.read(biometricUnlockProvider).authInProgress) return;
-    AppLog.i('lock', 'приложение свёрнуто/скрыто — блокировка');
     ref.read(mkSessionProvider).lockInMemory();
+  }
+
+  Future<void> _onResumed() async {
+    ref.read(orchestratorProvider).syncNow();
+    final session = ref.read(mkSessionProvider);
+    if (session.mk != null) return; // ещё не блокировались
+    if (ref.read(biometricUnlockProvider).authInProgress) return;
+    var deviceUnlocked = false;
+    // native-канал живёт только на Android (десктоп/тесты — обычный гейт)
+    if (Platform.isAndroid) {
+      try {
+        deviceUnlocked =
+            await _device.invokeMethod<bool>('consumeUnlock') ?? false;
+      } catch (_) {
+        // канал недоступен — считаем, что телефон не блокировали
+      }
+    }
+    if (deviceUnlocked) {
+      // ключ на место из secure storage — без повторного челленджа:
+      // системный кред устройства уже пройден
+      final ok = await session.restore();
+      if (ok) {
+        AppLog.i('lock', 'смартфон разблокирован — вход без палеца/PIN');
+        return;
+      }
+    }
+    AppLog.i('lock', 'возврат в свёрнутое приложение — нужен палец/PIN');
     ref.read(lockedProvider.notifier).state = true;
   }
 
@@ -94,6 +128,15 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
                   builder: (_) => EditorScreen(noteId: id)));
             }
           },
+          onEdit: (id) {
+            if (wide) {
+              setState(() => _selectedId = id);
+            } else {
+              Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) =>
+                      EditorScreen(noteId: id, startEditing: true)));
+            }
+          },
         ),
     };
     if (!wide) {
@@ -101,8 +144,15 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
       // в широком ответвлении) — верхний AppBar с шестерёнкой ведёт туда.
       return Scaffold(
         appBar: AppBar(
-          title: const Text('PersonalNotes'),
+          title: const Text('Заметки'),
           actions: [
+            IconButton(
+              key: const Key('trash-entry'),
+              icon: const Icon(Icons.delete_outline),
+              tooltip: 'Корзина',
+              onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => const TrashScreen())),
+            ),
             IconButton(
               key: const Key('settings-entry'),
               icon: const Icon(Icons.settings_outlined),
