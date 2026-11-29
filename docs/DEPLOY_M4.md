@@ -15,11 +15,11 @@
 ### Только пользователь (нет доступа с агента)
 1. **Cert**: .13 → `certbot -d jin.mytolm.ru` (per-domain схема) + whitelist cert-export.sh.
 2. **Edge SNI-map** (.13/.200): записи `jin.mytolm.ru` там НЕТ (DNS jin → 170.168.100.53 = публичный edge; с SNI=jin сейчас дефолтный бэкенд). Добавить upstream 192.168.1.63:9446; уточнить proxy_protocol (listen в nginx-jin.conf без него — расскомментировать при необходимости), reload.
-3. **S3 big-nas (.64)**: 9000 закрыт, 443 без HTTP — подтвердить/поднять MinIO, дать endpoint/бакет/ключи.
+3. ~~S3 big-nas~~ **ГОТОВО (.64)**: MinIO systemd :9000 (loopback+ufw с .63), бакет pn-backups, ключи в /data/minio/credentials.env (600).
 
 ### Агент (после пунктов выше)
 4. .63: install -d /etc/nginx/ssl/jin.mytolm.ru; cert-sync.sh в cron; ln -s deploy/nginx-jin.conf → sites-enabled; nginx -t && reload.
-5. Litestream sidecar (server/litestream.yml.example) + restore drill (integrity_check + count core_item).
+5. ~~Litestream~~ **ГОТОВО**: сайдкар в compose (pn-data->/db), snapshot+L1 compaction живые; restore-дрель: rc=0, integrity ok, core_user восстановлен.
 6. Снаружи: `curl -s https://jin.mytolm.ru/api/sync/changes` → JSON 401.
 
 ## Исторические заметки
