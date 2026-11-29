@@ -26,7 +26,9 @@ import 'package:personalnotes/db/database.dart';
 import 'package:personalnotes/state/providers.dart';
 import 'package:personalnotes/ui/screens/kit_screen.dart';
 import 'package:personalnotes/ui/screens/login_screen.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:personalnotes/ui/screens/recover_screen.dart';
+import 'package:personalnotes/ui/screens/unlock_screen.dart';
 import 'package:sqlite3/open.dart' as sqlite_open;
 
 void _ensureSqliteLib() {
@@ -211,9 +213,17 @@ void main() {
   // ---------- 4: RecoverScreen validation + single error + success ----------
 
   Future<void> pumpRecover(WidgetTester tester,
-      {Uint8List Function()? restore, void Function()? onDone}) async {
+      {Uint8List Function()? restore,
+      void Function()? onDone,
+      Uint8List? fileBytes}) async {
     tallViewport(tester);
     await tester.pumpWidget(wrap(RecoverScreen(
+      // MAJOR (UX-2): path field replaced by the system picker — inject a
+      // fake that returns the given bytes (default: a tiny dummy file).
+      pickFile: () async => PlatformFile(
+          name: 'k.pnkit',
+          size: (fileBytes ?? Uint8List(3)).length,
+          bytes: fileBytes ?? Uint8List(3)),
       restore: (bytes, email, words, codes) async {
         if (restore != null) return restore();
         return Uint8List(32);
@@ -239,9 +249,10 @@ void main() {
     await tester.enterText(find.byKey(Key('recover-email')), 'a@b.co');
     await tester.tap(find.byKey(Key('recover-submit')));
     await tester.pump();
-    expect(find.text('Укажите путь к файлу .pnkit'), findsOneWidget);
-    // path set, <4 codes
-    await tester.enterText(find.byKey(Key('recover-path')), 'k.pnkit');
+    expect(find.text('Выберите файл .pnkit'), findsOneWidget);
+    // file picked via the picker button, <4 codes
+    await tester.tap(find.byKey(Key('recover-file')));
+    await tester.pump();
     await tester.enterText(find.byKey(Key('recover-code-0')), 'X');
     await tester.tap(find.byKey(Key('recover-submit')));
     await tester.pump();
@@ -268,7 +279,8 @@ void main() {
     await pumpRecover(tester,
         restore: () => throw StateError(kitRestoreError));
     await tester.enterText(find.byKey(Key('recover-email')), 'a@b.co');
-    await tester.enterText(find.byKey(Key('recover-path')), 'k.pnkit');
+    await tester.tap(find.byKey(Key('recover-file')));
+    await tester.pump();
     for (var i = 0; i < 4; i++) {
       await tester.enterText(find.byKey(Key('recover-code-$i')), 'X');
     }
@@ -291,20 +303,18 @@ void main() {
   testWidgets('RecoverScreen: success -> «восстановлен», button to login',
       (tester) async {
     var done = 0;
-    await pumpRecover(tester, onDone: () => done++);
+    // MAJOR (UX-2): real .pnkit read replaced by picker bytes (restore is
+    // faked here, content does not matter) — no dart:io round-trip needed.
+    await pumpRecover(tester, onDone: () => done++, fileBytes: Uint8List(80));
     await tester.enterText(find.byKey(Key('recover-email')), 'a@b.co');
-    // words mode path (32 real wordlist words)
     await tester.tap(find.byKey(Key('recover-mode')));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(Key('recover-words')),
         List.filled(32, 'abandon').join(' '));
     await tester.enterText(
         find.byKey(Key('recover-password')), 'correct-horse-12');
-    // real .pnkit file read via runAsync (see the failure-path test)
-    final f = File('test/_recover_ok.pnkit')
-      ..writeAsBytesSync(List.generate(80, (i) => i));
-    addTearDown(() => f.deleteSync());
-    await tester.enterText(find.byKey(Key('recover-path')), f.path);
+    await tester.tap(find.byKey(Key('recover-file')));
+    await tester.pump();
     await tester.runAsync(() async {
       await tester.tap(find.byKey(Key('recover-submit')));
       for (var i = 0; i < 50; i++) {
@@ -330,6 +340,22 @@ void main() {
         child: const MaterialApp(home: LoginScreen())));
     expect(find.byKey(Key('login-forgot-password')), findsOneWidget);
     await tester.tap(find.byKey(Key('login-forgot-password')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(Key('recover-submit')), findsOneWidget);
+  });
+
+  // UX-3: the unlock gate must offer the same recovery entry (no dead-end).
+  testWidgets('UnlockScreen has «Забыли пароль?» opening RecoverScreen',
+      (tester) async {
+    tallViewport(tester);
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    await tester.pumpWidget(ProviderScope(
+        overrides: [databaseProvider.overrideWithValue(db)],
+        child: const MaterialApp(home: UnlockScreen())));
+    await tester.pump();
+    expect(find.byKey(Key('unlock-forgot-password')), findsOneWidget);
+    await tester.tap(find.byKey(Key('unlock-forgot-password')));
     await tester.pumpAndSettle();
     expect(find.byKey(Key('recover-submit')), findsOneWidget);
   });

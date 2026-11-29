@@ -17,8 +17,20 @@ from .ulid import ulid, valid_ulid
 from . import bus
 from .ratelimit import hit as _rl_hit, client_ip as _rl_ip
 
+from django.contrib.auth.password_validation import validate_password as _dj_validate_password
+from django.core.exceptions import ValidationError as _DjValidationError
+
 def _err(msg, status=400, **extra):
     return JsonResponse({"error": msg, **extra}, status=status)
+
+def _check_password_policy(pw):
+    """NIT: Django validate_password() (min_length + common-password) перед
+    set_password — 'password1234' из 12+ символов больше не проходит."""
+    try:
+        _dj_validate_password(pw)
+    except _DjValidationError as e:
+        return _err("; ".join(e.messages))
+    return None
 
 def _int_param(request, name, default, lo=None, hi=None):
     """B8 (PERF_RELIABILITY): ?limit=abc -> 400 вместо 500 (ValueError наружу)."""
@@ -133,24 +145,44 @@ def _register_body(d):
         return _err("invite used or expired", 403)
     if User.objects.filter(email__iexact=d["email"]).exists():
         return _err("email exists", 409)
+    # NIT (SECURITY): password policy перед create_user (common-password и пр.)
+    bad = _check_password_policy(d["password"])
+    if bad is not None:
+        return bad
     kit_fp = None
     if d.get("kitFp"):
         kit_fp = _parse_hex(d["kitFp"], 16)
         if kit_fp is None:
             # строгость как verifier: битый hex -> 400 (F4)
             return _err("kitFp must be 32 hex chars (16 bytes)")
-    user = User.objects.create_user(
-        email=d["email"], password=d.get("password"),
-        kdf_params=d.get("kdf_params"),
-        verifier=bytes.fromhex(d["verifier"]) if d.get("verifier") else None)
+    verifier = None
+    if d.get("verifier"):
+        verifier = _parse_hex(d["verifier"], None)   # тот же строгий парсер, что и kitFp
+        if verifier is None:
+            return _err("verifier must be hex (even-length, [0-9a-fA-F])")
+    # TOCTOU-fix: проверка valid + create_user + захват инвайта — в одной
+    # транзакции; захват условным UPDATE (used_by IS NULL), чтобы два
+    # параллельных register с одним инвайтом не прошли оба.
+    with transaction.atomic():
+        user = User.objects.create_user(
+            email=d["email"], password=d.get("password"),
+            kdf_params=d.get("kdf_params"),
+            verifier=verifier)
+        claimed = Invite.objects.filter(pk=inv.pk, used_by__isnull=True).update(
+            used_by=user)
+        if claimed == 0:
+            # гонка: инвайт захватил параллельный register — откатываем user
+            transaction.set_rollback(True)
+            return _err("invite already claimed", 409)
+        if inv.expires_at <= timezone.now():
+            transaction.set_rollback(True)
+            return _err("invite used or expired", 403)
     if kit_fp is not None:
         now = timezone.now()
         user.kit_fp = kit_fp
         user.kit_created_at = now
         user.kit_updated_at = now
         user.save(update_fields=["kit_fp", "kit_created_at", "kit_updated_at"])
-    inv.used_by = user
-    inv.save(update_fields=["used_by"])
     sess, refresh = _issue_session(user, d["device_name"], d["platform"])
     return JsonResponse({"access": make_access(user, sess), "refresh": refresh,
                          "user": {"id": user.id, "email": user.email, "role": user.role}}, status=201)
@@ -182,6 +214,11 @@ def recovery_reset(request):
     if bad is not None:
         return bad
     d = ser.validated_data
+    # NIT (SECURITY): min_length=12 недостаточно — 'password1234' проходило.
+    # CommonPasswordValidator/MinimumLengthValidator перед set_password.
+    bad = _check_password_policy(d["password"])
+    if bad is not None:
+        return bad
     keycheck = _parse_hex(d["keycheck"], 16)
     verifier = _parse_hex(d["verifier"], None) if d.get("verifier") else None
     # unknown email и mismatch схлопнуты в один ответ (D4/E4: no enumeration)
@@ -306,6 +343,13 @@ def refresh(request):
             reused = True
         if sess.revoked:
             return _err("revoked", 401)
+        # REFRESH_TTL (SECURITY): сессия старше TTL не ротируется вовсе —
+        # kill семьи как в reuse-detect, клиент обязан перезайти по паролю.
+        if timezone.now() - sess.created_at > settings.PN["REFRESH_TTL"]:
+            (DeviceSession.objects
+             .filter(family_id=sess.family_id, revoked=False)
+             .update(revoked=True))
+            return _err("refresh expired", 401)
         if reused:
             # old token presented again inside the grace window: give access,
             # do not rotate (the legit new refresh lives with the other caller).
@@ -419,13 +463,16 @@ def item_detail(request, item_id):
         return bad
     d = ser.validated_data
     if_match = request.headers.get("If-Match")
-    if if_match is not None:
-        try:
-            base = int(if_match)
-        except ValueError:
-            return _err("If-Match must be an int")
-        if base != it.version:
-            return _err("conflict", 409, server=_conflict_payload(it))
+    if if_match is None:
+        # MAJOR (SECURITY): blind PUT запрещён — клиенты (pwa/flutter) всегда
+        # шлют If-Match; 428 Precondition Required (RFC 6585 §3).
+        return _err("If-Match required", 428)
+    try:
+        base = int(if_match)
+    except ValueError:
+        return _err("If-Match must be an int")
+    if base != it.version:
+        return _err("conflict", 409, server=_conflict_payload(it))
     with transaction.atomic():
         it.refresh_from_db()
         if if_match is not None and int(if_match) != it.version:
@@ -617,8 +664,18 @@ def events(request):
         if payload.get("typ") != "access":
             raise AuthenticationFailed()
         uid = int(payload["sub"])
+        sid = payload["sid"]
     except Exception:
         return _err("unauthorized", 401)
+
+    # MAJOR-3 (SECURITY): как JWTAuthentication (auth.py:41-45) — сессия должна
+    # быть жива. Иначе после recovery-reset/revocation SSE-стримы живут вечно.
+    from .models import DeviceSession
+    def _session_alive():
+        return DeviceSession.objects.filter(pk=sid, revoked=False,
+                                            user_id=uid).exists()
+    if not _session_alive():
+        return _err("session revoked", 401)
 
     async def gen():
         from asgiref.sync import sync_to_async
@@ -633,6 +690,11 @@ def events(request):
                     seq = await asyncio.wait_for(q.get(), timeout=25)
                     yield f"event: change\ndata: {seq}\n\n"
                 except asyncio.TimeoutError:
+                    # пере-проверка на каждом пинге (~25 c): отзыв сессии
+                    # (recovery-reset / revoke / reuse-detect) обрывает стрим.
+                    if not await sync_to_async(_session_alive)():
+                        yield "event: revoked\ndata: {}\n\n"
+                        return
                     yield ": ping\n\n"
         finally:
             bus.unsubscribe(uid, q)

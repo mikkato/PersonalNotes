@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../db/dao.dart';
 import '../../state/providers.dart';
 
 /// Tag CRUD (design §6): re-seal on rename, index order.
@@ -23,6 +24,47 @@ class _TagsScreenState extends ConsumerState<TagsScreen> {
     final name = await _prompt(context, 'Переименовать', initial: old);
     if (name != null && name.trim().isNotEmpty) {
       await ref.read(tagsProvider.notifier).rename(id, name.trim());
+    }
+  }
+
+  /// MAJOR (UX-7): long-press no longer deletes silently — menu + confirm.
+  Future<void> _menu(NoteRow t) async {
+    final action = await showMenu<String>(
+      context: context,
+      position: const RelativeRect.fromLTRB(16, 0, 0, 0),
+      items: [
+        PopupMenuItem(
+            value: 'rename',
+            key: const Key('tag-menu-rename'),
+            child: const Text('Переименовать')),
+        PopupMenuItem(
+            value: 'delete',
+            key: const Key('tag-menu-delete'),
+            child: Text('Удалить',
+                style: TextStyle(color: Theme.of(context).colorScheme.error))),
+      ],
+    );
+    if (action == 'rename') {
+      await _rename(t.id, t.title);
+    } else if (action == 'delete') {
+      if (!context.mounted) return;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          key: const Key('tag-delete-confirm'),
+          title: const Text('Удалить тег?'),
+          content: Text('Тег «${t.title}» будет удален. Заметки останутся.'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Отмена')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Удалить')),
+          ],
+        ),
+      );
+      if (ok == true) await ref.read(tagsProvider.notifier).remove(t.id);
     }
   }
 
@@ -51,9 +93,7 @@ class _TagsScreenState extends ConsumerState<TagsScreen> {
                 icon: const Icon(Icons.edit_outlined),
                 onPressed: () => _rename(t.id, t.title),
               ),
-              onLongPress: () async {
-                await ref.read(tagsProvider.notifier).remove(t.id);
-              },
+              onLongPress: () => _menu(t),
             ),
         ],
       ),

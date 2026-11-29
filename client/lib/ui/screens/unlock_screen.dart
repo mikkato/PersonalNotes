@@ -8,6 +8,7 @@ import '../../crypto/kit.dart';
 import '../../crypto/session.dart';
 import '../../state/api_provider.dart';
 import '../../state/providers.dart';
+import '../recover_flow.dart';
 import '../shell.dart';
 import 'kit_screen.dart';
 
@@ -26,6 +27,9 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
   bool _busy = false;
   String? _error;
   late final AnimationController _shake;
+  // UX-3: «Забыли пароль?» needs the stored server url (same source as
+  // _maybeShowKitScreen reads).
+  String? _serverUrl;
 
   @override
   void initState() {
@@ -33,6 +37,9 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
     _shake = AnimationController(
         vsync: this, duration: const Duration(milliseconds: 300))
       ..value = 1; // иначе FadeTransition стартует с opacity 0 — форма невидима
+    ref.read(daoProvider).metaGet('server_url').then((v) {
+      if (mounted && v is String && v.isNotEmpty) _serverUrl = v;
+    });
   }
 
   @override
@@ -170,6 +177,20 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
                           key: const Key('unlock-submit'),
                           onPressed: _unlock,
                           child: const Text('Разблокировать'),
+                        ),
+                        // UX-3: no dead-end — recovery entry from the unlock
+                        // gate too (same wizard as login_screen).
+                        TextButton(
+                          key: const Key('unlock-forgot-password'),
+                          onPressed: () => Navigator.of(context).push(
+                              MaterialPageRoute(
+                                  builder: (_) => recoverFlow(ref,
+                                      serverUrl: () => _serverUrl ??
+                                          ref.read(serverUrlProvider),
+                                      email: ref.read(emailProvider),
+                                      onDone: () =>
+                                          Navigator.of(context).pop()))),
+                          child: const Text('Забыли пароль?'),
                         ),
                       ],
                     ],

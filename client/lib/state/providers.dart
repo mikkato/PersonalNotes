@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../db/dao.dart';
 import '../db/database.dart';
 import '../crypto/session.dart';
+import '../strings.dart';
 import '../sync/io_transport.dart';
 import '../sync/orchestrator.dart';
 
@@ -131,7 +132,7 @@ class NotesNotifier extends StateNotifier<NotesState> {
         _decCache[id] = row;
         rows.add(row);
       } catch (_) {
-        // undecryptable rows are skipped in the list (ui shows 'untitled')
+        // undecryptable rows are skipped in the list (ui shows «Без названия»)
         rows.add(NoteRow(
           id: id,
           kind: 'note',
@@ -141,7 +142,7 @@ class NotesNotifier extends StateNotifier<NotesState> {
           syncedVersion: it.syncedVersion,
           updatedAt: it.updatedAt,
           dirty: it.dirty,
-          title: 'untitled',
+          title: kUntitled,
           text: '',
           meta: const {},
         ));

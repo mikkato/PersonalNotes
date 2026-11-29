@@ -6,8 +6,10 @@
  *  - MK derived client-side only (§1); never leaves the device.
  *  - register sends verifier = hex(Argon2id(pw, SHA256("pn/v1|"+email))) —
  *    the same raw-Argon2id pre-HKDF value the server stores (RECOVERY_KIT_DESIGN).
- *  - Recovery kit (§1) generated client-side at registration, downloaded as
- *    .pnrecovery.json (never sent to the server).
+ *  - Recovery kit: per RECOVERY_KIT_DESIGN D1/D3 the legacy plaintext-MK
+ *    .pnrecovery.json is BANNED («никогда не генерируется») — the PWA never
+ *    mints or downloads a kit; kits are created only in the mobile app.
+ *    register without kitFp leaves server kit_fp NULL (honest state).
  *
  * Push: dirty → POST /api/items (new) or PUT If-Match syncedVersion;
  * 409 → 3-way merge with the FULL server item (full_remote), re-PUT.
@@ -63,16 +65,8 @@ export class SyncClient {
     if (this.mk.length !== 32) throw new Error('master key must be 32 bytes');
   }
 
-  /** Recovery kit per §1 — generated client-side, downloaded by the caller. */
-  recoveryKit(): Record<string, unknown> {
-    return {
-      v: 1,
-      email: this.email,
-      kdf: { alg: 'argon2id', m: 65536, t: 3, p: 1 },
-      masterKeyHex: bytesToHex(this.mk),
-      createdAt: nowIso(),
-    };
-  }
+  // NOTE: no recoveryKit()/kit download here. Emitting {masterKeyHex: MK} as
+  // .pnrecovery.json violated frozen contract D1 (plaintext MK on disk).
 
   // ---- local model ----
   private ghostOf(id: string, it: SyncItem): Ghost {
@@ -316,13 +310,3 @@ export function verifierHex(email: string, password: string): string {
 }
 
 export const KDF_PARAMS = { alg: 'argon2id', m: 65536, t: 3, p: 1 } as const;
-
-export function downloadRecoveryKit(kit: Record<string, unknown>, email: string): void {
-  const blob = new Blob([JSON.stringify(kit, null, 1)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${email.replace(/[^a-zA-Z0-9.@_-]/g, '_')}.pnrecovery.json`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 5000);
-}

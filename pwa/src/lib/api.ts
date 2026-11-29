@@ -198,11 +198,15 @@ export class ApiClient {
     platform?: string;
     kdfParams?: Record<string, unknown>;
     verifier?: string;
+    /** Optional kit fingerprint (hex32, RECOVERY_KIT_DESIGN D3); sent only if present. */
+    kitFp?: string;
   }): Promise<AuthSession> {
+    const { kitFp, ...rest } = params;
     const r = await this.raw('POST', '/api/auth/register', {
       deviceName: 'pwa',
       platform: navigatorLike()?.platform ?? '',
-      ...params,
+      ...rest,
+      ...(kitFp ? { kitFp } : {}),
     });
     return this.adoptFrom(r, params.email);
   }
