@@ -21,6 +21,12 @@ class BiometricUnlock {
   final LocalAuthentication _auth = LocalAuthentication();
   bool? _deviceSupported;
 
+  /// True while a system auth sheet is up. Confirming a device credential
+  /// pauses the app (Android keyguard), which the v1.2 auto-lock would read
+  /// as «user left» and kill the in-flight challenge (mk nulled mid-flow =>
+  /// 'no-session'). The lifecycle lock consults this flag and stands down.
+  bool authInProgress = false;
+
   /// canAuthenticate-style check: biometrics available OR device-credential
   /// fallback usable (Android: BiometricManager canAuthenticate with
   /// BIOMETRIC_STRONG | DEVICE_CREDENTIAL behind isDeviceSupported()).
@@ -43,6 +49,7 @@ class BiometricUnlock {
   /// Prompt the system sheet; returns true on success, throws
   /// [BiometricAuthFailed] on a failed/cancelled challenge or plugin error.
   Future<bool> ensureAuthenticated() async {
+    authInProgress = true;
     try {
       final ok = await _auth.authenticate(
         localizedReason: 'Личные заметки',
@@ -60,6 +67,8 @@ class BiometricUnlock {
       // PlatformException / PasscodeNotSet / LockedOut etc. — the UI only
       // needs «Не вышло, используйте пароль».
       throw const BiometricAuthFailed('error');
+    } finally {
+      authInProgress = false;
     }
   }
 }
