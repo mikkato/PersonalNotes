@@ -38,6 +38,11 @@ final orchestratorProvider = Provider<SyncOrchestrator>((ref) {
     email: () async => await Dao(ref.read(databaseProvider)).metaGet('email'),
     accessToken: () async => ref.read(accessTokenProvider),
     onTokenExpired: () async => ref.read(lockedProvider.notifier).state = true,
+    // v1.3: 401 — выбрасываем мёртвый access из памяти провайдера, иначе
+    // rotateToken вернёт его же как `current` (вечный 401, «требуется вход»).
+    onAccessStale: () {
+      ref.read(accessTokenProvider.notifier).state = null;
+    },
     // BLOCKER-1: boot/background path — rotate refresh when access is missing.
     rotateToken: () async {
       final url =

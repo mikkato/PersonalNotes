@@ -8,6 +8,7 @@ import 'db/database.dart';
 import 'state/providers.dart';
 import 'sync/orchestrator.dart';
 import 'theme/app_theme.dart';
+import 'util/applog.dart';
 import 'ui/screens/login_screen.dart';
 import 'ui/screens/unlock_screen.dart';
 import 'ui/shell.dart';
@@ -44,6 +45,7 @@ Future<void> initWorkManager() async {
 }
 
 void main() {
+  AppLog.i('app', 'приложение запущено');
   WidgetsFlutterBinding.ensureInitialized();
   initWorkManager();
   runApp(appScope(AppDatabase.open()));

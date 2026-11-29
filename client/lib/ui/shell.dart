@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../crypto/biometric_unlock.dart';
 import '../state/providers.dart';
+import '../util/applog.dart';
 import 'screens/editor_screen.dart';
 import 'screens/folders_screen.dart';
 import 'screens/notes_list.dart';
@@ -58,6 +59,7 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
     // приложение на паузу — это НЕ уход пользователя. Без гейда лок убивал
     // живой challenge (mk null ⇒ 'no-session', тумблер биометрии не включался).
     if (ref.read(biometricUnlockProvider).authInProgress) return;
+    AppLog.i('lock', 'приложение свёрнуто/скрыто — блокировка');
     ref.read(mkSessionProvider).lockInMemory();
     ref.read(lockedProvider.notifier).state = true;
   }

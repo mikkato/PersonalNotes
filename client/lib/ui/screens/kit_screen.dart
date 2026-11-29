@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../crypto/kit.dart';
+import '../../util/applog.dart';
 import '../user_error.dart';
 
 /// Recovery Kit screen (RECOVERY_KIT_DESIGN D6).
@@ -44,6 +45,7 @@ class _KitScreenState extends State<KitScreen> {
     });
     try {
       final kit = await widget.generate(widget.email);
+      AppLog.i('kit', 'Recovery Kit сгенерирован (коды показаны один раз)');
       if (!mounted) return;
       setState(() => _kit = kit);
     } catch (e) {

@@ -120,7 +120,7 @@ class _FakeResponse extends Stream<List<int>> implements HttpClientResponse {
   dynamic noSuchMethod(Invocation invocation) => null;
 }
 
-Future<({int ms, int status})> _ping401(String url) async =>
+Future<({int ms, int status})> _ping401(String url, {String? token}) async =>
     (ms: 42, status: 401);
 
 /// inner transport записывает запросы; отвечает dict (для байт-счётчика).
@@ -254,8 +254,8 @@ void main() {
                         ping: _ping401)))))); 
     await tester.tap(find.byKey(Key('connection-test-run')));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Сервер доступен, 42 мс (требуется вход)'),
-        findsWidgets);
+    expect(find.textContaining('Сервер доступен, 42 мс'), findsWidgets);
+    expect(find.textContaining('нет живой сессии'), findsWidgets);
   });
 
   // ---------- ФИЧА 4: CountingTransport + formatBytes ----------

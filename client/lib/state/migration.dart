@@ -4,6 +4,7 @@ library;
 
 import '../crypto/session.dart';
 import '../db/dao.dart';
+import '../util/applog.dart';
 import 'api_provider.dart';
 
 /// 1) login на новом сервере с теми же email+паролем (MK = f(email,password)
@@ -31,4 +32,6 @@ Future<void> migrateServer({
   await session.saveAccessToken(res.access);
   if (res.refresh != null) await session.saveRefreshToken(res.refresh!);
   await dao.markAllDirtyAndResetCursor();
+  AppLog.i('migration',
+      'сервер переключён на $newUrl; курсор 0, все заметки помечены на выгрузку');
 }
