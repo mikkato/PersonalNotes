@@ -4,7 +4,29 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Release signing: android/key.properties (git-ignored) -> releaseSigning.
+// NB: `import` needed — bare `java.util...` resolves to the `java` project
+// extension here, not the package.
+import java.util.Properties
+
+val keystorePropsFile = rootProject.file("key.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.exists()) keystorePropsFile.inputStream().use { load(it) }
+}
+
 android {
+    signingConfigs {
+        create("release") {
+            if (keystorePropsFile.exists()) {
+                storeFile = file(keystoreProps.getProperty("storeFile"))
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+            }
+        }
+    }
+    val releaseSigning = signingConfigs.getByName("release")
+
     namespace = "ru.mytolm.personalnotes"
     compileSdk = 36
     // deviation: NDK not installed on this machine (owner directive: do not
@@ -32,9 +54,9 @@ android {
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // Release signing from android/key.properties (git-ignored; falls
+            // back to debug keys for dev machines without the keystore).
+            signingConfig = if (keystorePropsFile.exists()) releaseSigning else signingConfigs.getByName("debug")
         }
     }
 }
