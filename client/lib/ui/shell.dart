@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../crypto/biometric_unlock.dart';
 import '../state/providers.dart';
 import 'screens/editor_screen.dart';
 import 'screens/folders_screen.dart';
@@ -53,6 +54,10 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
     // lockedProvider и пушит UnlockScreen; pn.mk в secure storage остаётся
     // (фоновый WorkManager-синк не ломается).
     if (state == AppLifecycleState.detached) return;
+    // Гейд: подтверждение device-PIN/пароля поднимает keyguard и ставит
+    // приложение на паузу — это НЕ уход пользователя. Без гейда лок убивал
+    // живой challenge (mk null ⇒ 'no-session', тумблер биометрии не включался).
+    if (ref.read(biometricUnlockProvider).authInProgress) return;
     ref.read(mkSessionProvider).lockInMemory();
     ref.read(lockedProvider.notifier).state = true;
   }
