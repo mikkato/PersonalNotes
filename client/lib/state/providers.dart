@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pncore/pncore.dart' as core;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -11,6 +13,7 @@ import '../crypto/session.dart';
 import '../strings.dart';
 import '../sync/io_transport.dart';
 import '../sync/orchestrator.dart';
+import '../util/applog.dart';
 
 /// Global wiring (design §6/§7). Widgets use these providers.
 
@@ -103,6 +106,13 @@ class NotesNotifier extends StateNotifier<NotesState> {
 
   /// MINOR-4: id -> decrypted row keyed on envelope; hit means no unseal.
   final Map<String, NoteRow> _decCache = {};
+  /// v1.7: отпечаток MK, для которого построен кэш. Смена ключа (logout,
+  /// разблокировка другим способом, recovery) обязана сбрасывать кэш — иначе
+  /// старые строкиmaskируют несовпадение ключа до рестарта процесса.
+  String? _decCacheMkFp;
+
+  static String _mkFp(Uint8List mk) =>
+      crypto.sha256.convert(mk).toString().substring(0, 16);
 
   Future<void> refresh() async {
     final db = ref.read(databaseProvider);
@@ -111,6 +121,11 @@ class NotesNotifier extends StateNotifier<NotesState> {
     if (mk == null) {
       state = const NotesState(loading: false);
       return;
+    }
+    final fp = _mkFp(mk);
+    if (fp != _decCacheMkFp) {
+      _decCache.clear();
+      _decCacheMkFp = fp;
     }
     final url = await dao.metaGet('server_url') ?? '';
     final email = await dao.metaGet('email') ?? '';
@@ -150,7 +165,8 @@ class NotesNotifier extends StateNotifier<NotesState> {
         _decCache[id] = row;
         rows.add(row);
       } catch (_) {
-        // undecryptable rows are skipped in the list (ui shows «Без названия»)
+        // v1.7: нечитаемый конверт — явный флаг, НЕ пустая заметка.
+        AppLog.i('app', 'unseal failed for $id — строка помечена как нечитаемая');
         rows.add(NoteRow(
           id: id,
           kind: 'note',
@@ -163,6 +179,7 @@ class NotesNotifier extends StateNotifier<NotesState> {
           title: kUntitled,
           text: '',
           meta: const {},
+          undecryptable: true,
         ));
       }
     }
@@ -267,7 +284,9 @@ class KindItemsNotifier extends StateNotifier<List<NoteRow>> {
     final out = <NoteRow>[];
     for (final r in rows) {
       try {
-        final res = core.unsealNote(r.id, mk, r.bodyEnvelopeB64);
+        // v1.7 BUGFIX: раньше здесь первым вызывался unsealNote, который для
+        // tag/folder-конвертов всегда бросает SealException (в body нет 'text')
+        // — catch глотал его, и списки тегов/папок были навсегда пусты.
         final body = core.unsealTagFolder(r.id, mk, r.bodyEnvelopeB64);
         out.add(NoteRow(
           id: r.id,
@@ -280,7 +299,7 @@ class KindItemsNotifier extends StateNotifier<List<NoteRow>> {
           dirty: r.dirty,
           title: body['name'] as String? ?? '',
           text: '',
-          meta: {...res.meta, 'name': body['name'], 'index': body['index']},
+          meta: {'name': body['name'], 'index': body['index']},
         ));
       } catch (_) {}
     }

@@ -368,6 +368,31 @@ class NoteRowTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    // v1.7: нечитаемая заметка видна как таковая, а не как «пустая»
+    if (note.undecryptable) {
+      return ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: kRowMinHeight),
+        child: Padding(
+          key: Key('note-undecryptable-${note.id}'),
+          padding: const EdgeInsets.symmetric(horizontal: kGutter, vertical: 8),
+          child: Row(
+            children: [
+              Icon(Icons.lock_outline, size: 18, color: cs.error),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Не читается текущим ключом — изменения заблокированы',
+                  style: TextStyle(
+                      fontSize: 13,
+                      fontStyle: FontStyle.italic,
+                      color: cs.error),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return Slidable(
       key: ValueKey('swidable-${note.id}'),
       groupTag: 'notes',
@@ -668,6 +693,7 @@ Future<String> createEmptyNote(WidgetRef ref) async {
 }
 
 Future<void> togglePin(WidgetRef ref, NoteRow n) async {
+  if (n.undecryptable) return; // v1.7: перезапечат недопустим
   final mk = ref.read(mkSessionProvider).mk;
   if (mk == null) return;
   final meta = Map.of(n.meta);
@@ -689,6 +715,7 @@ Future<void> togglePin(WidgetRef ref, NoteRow n) async {
 }
 
 Future<void> moveToTrash(WidgetRef ref, NoteRow n) async {
+  if (n.undecryptable) return; // v1.7
   final mk = ref.read(mkSessionProvider).mk;
   if (mk == null) return;
   final meta = Map.of(n.meta);
@@ -711,6 +738,7 @@ Future<void> moveToTrash(WidgetRef ref, NoteRow n) async {
 }
 
 Future<void> restoreNote(WidgetRef ref, NoteRow n) async {
+  if (n.undecryptable) return; // v1.7
   final mk = ref.read(mkSessionProvider).mk;
   if (mk == null) return;
   final meta = Map.of(n.meta);

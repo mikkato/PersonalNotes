@@ -27,7 +27,15 @@ class DriftSyncStore {
   final Set<String> _touched = {};
   final Set<String> _deleted = {};
 
+  /// v1.7: номер поколения локальной БД. wipe/markAllDirty поднимают его —
+  /// persist/commitPage синхронного цикла обязаны прерваться, иначе in-flight
+  /// sync воскресит «очищенную» базу старым снимком (гонка wipe vs sync).
+  int _epoch = 0;
+  Future<bool> _epochIntact() async =>
+      (int.tryParse(await dao.metaGet('dbEpoch') ?? '0') ?? 0) == _epoch;
+
   Future<void> hydrate(core.SyncClient c) async {
+    _epoch = int.tryParse(await dao.metaGet('dbEpoch') ?? '0') ?? 0;
     for (final r in await db.select(db.items).get()) {
       c.items[r.id] = core.LocalItem(
           r.id, r.kind, r.bodyEnvelopeB64, jsonDecode(r.openMeta) as Map,
@@ -58,6 +66,9 @@ class DriftSyncStore {
   /// MINOR-3: one transaction per page — items + ghosts + cursor.
   Future<void> commitPage(core.SyncClient c, int cursor) =>
       db.transaction(() async {
+        // v1.7: локальная база была вычищена/помечена параллельно — этот
+        // цикл оперирует устаревшим снимком, не пишем его.
+        if (!await _epochIntact()) return;
         await _writeDiff(c);
         await dao.metaSet('cursor', '$cursor');
         _touched.clear();
@@ -115,6 +126,7 @@ class DriftSyncStore {
   /// orphan cleanup (MINOR-2), in one transaction.
   Future<void> persist(core.SyncClient c) async {
     await db.transaction(() async {
+      if (!await _epochIntact()) return; // v1.7: см. commitPage
       // tombstoned rows (B5): gone from the model — drop item + ghost + FTS
       final dbIds = {for (final r in await db.select(db.items).get()) r.id};
       for (final gone in dbIds.difference(c.items.keys.toSet())) {

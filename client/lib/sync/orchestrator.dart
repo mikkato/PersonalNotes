@@ -391,14 +391,27 @@ class SyncOrchestrator {
   }
 
   /// Local-only save: seal + write + mark dirty (sync fires separately).
+  /// v1.7 ПРИORITET-1: если существующий конверт НЕ открываетcя текущим MK,
+  /// запись отклоняется — иначе слепой перезапечат placeholder'ом затрёт
+  /// реальный контент (локально и на сервере). Читаемоеbase проверяется до seal.
   Future<void> saveNote(String id, String text, Map meta,
       {Map? openMeta}) async {
     final mk = session.mk;
     if (mk == null) return;
-    final body = core.sealNote(id, mk, text, meta);
-    final existing = await (db.select(db.items)
-          ..where((t) => t.id.equals(id)))
+    final existing = await (db.select(db.items
+          )..where((t) => t.id.equals(id)))
         .getSingleOrNull();
+    if (existing != null && existing.kind == 'note') {
+      try {
+        core.unsealNote(id, mk, existing.bodyEnvelopeB64);
+      } catch (_) {
+        AppLog.i('sync',
+            'saveNote ОТКЛОНЕНА $id: существующий конверт не расшифровывается '
+                'текущим ключом — запись перезаписала бы реальные данные');
+        throw StateError('undecryptable');
+      }
+    }
+    final body = core.sealNote(id, mk, text, meta);
     final om = openMeta ??
         (existing != null ? jsonDecode(existing.openMeta) as Map : <String, dynamic>{});
     final now = core.nowIso();

@@ -69,7 +69,14 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
     // челлендж в момент паузы (подтверждение device-PIN вешает keyguard) —
     // не трогаем ничего, флоу разблокировки сам дойдёт до конца
     if (ref.read(biometricUnlockProvider).authInProgress) return;
-    ref.read(mkSessionProvider).lockInMemory();
+    // v1.7 CRITICAL: очередь observers — Shell раньше Editor, прямой lock
+    // обнулял MK ДО _flushSynced редактора и правка (последние <2 с до
+    // сворачивания) терялась молча. Микротask даёт синхронной части
+    // _flushSynced+saveNote (чтение session.mk) отработать первыми.
+    scheduleMicrotask(() {
+      if (ref.read(biometricUnlockProvider).authInProgress) return;
+      ref.read(mkSessionProvider).lockInMemory();
+    });
   }
 
   Future<void> _onResumed() async {

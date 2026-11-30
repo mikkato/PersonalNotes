@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../db/dao.dart';
+
 import '../../state/providers.dart';
 import '../../strings.dart';
 import 'notes_list.dart';
@@ -38,23 +38,6 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
 
   NotesNotifier? _notesNotifier;
 
-  /// Re-insert a row removed by deleteItem (undo): NoteRow keeps the full
-  /// envelope + bookkeeping, so upsertDecrypted restores it byte-exact.
-  Future<void> _reinsert(WidgetRef ref, NoteRow n) async {
-    await ref.read(daoProvider).upsertDecrypted(
-        id: n.id,
-        kind: n.kind,
-        envelopeB64: n.envelopeB64,
-        openMeta: n.openMeta,
-        version: n.version,
-        syncedVersion: n.syncedVersion,
-        updatedAt: n.updatedAt,
-        dirty: n.dirty,
-        text: n.text,
-        meta: n.meta);
-    await ref.read(notesProvider.notifier).refresh();
-  }
-
   /// MAJOR (UX-7): «Очистить список» is destructive — AlertDialog confirm
   /// first, then undo snackbar (same affordance as single-delete undo).
   Future<void> _emptyList(BuildContext context, WidgetRef ref) async {
@@ -67,7 +50,7 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
         key: const Key('trash-empty-confirm'),
         title: const Text('Очистить список?'),
         content: Text('Заметок в списке: ${trashed.length}. '
-            'Они исчезнут из корзины (M3: purge на сервере).'),
+            'Они исчезнут из корзины; на сервере они будут удалены.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
@@ -82,10 +65,27 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
     if (ok != true || !context.mounted) return;
     // brief §4.3: destructive confirmed = heavyImpact
     HapticFeedback.heavyImpact();
-    for (final n in trashed) {
-      await ref.read(daoProvider).deleteItem(n.id);
-    }
-    await ref.read(notesProvider.notifier).refresh();
+    // v1.7: один транзакционный проход вместо N deleteItem (crash-mid-loop
+    // оставлял полупустую корзину) + снимем handles сейчас: SnackBarAction
+    // живёт 5 с и может быть нажат после disposal экрана (ref мёртв).
+    final dao = ref.read(daoProvider);
+    final notes = ref.read(notesProvider.notifier);
+    final snapshot = trashed
+        .map((n) => {
+              'id': n.id,
+              'kind': n.kind,
+              'env': n.envelopeB64,
+              'openMeta': n.openMeta,
+              'version': n.version,
+              'syncedVersion': n.syncedVersion,
+              'updatedAt': n.updatedAt,
+              'dirty': n.dirty,
+              'text': n.text,
+              'meta': n.meta,
+            })
+        .toList();
+    await dao.deleteItems(trashed.map((n) => n.id).toList());
+    await notes.refresh();
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -96,9 +96,22 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
         action: SnackBarAction(
           label: 'Отменить',
           onPressed: () async {
-            for (final n in trashed) {
-              await _reinsert(ref, n);
+            for (final s in snapshot) {
+              try {
+                await dao.upsertDecrypted(
+                    id: s['id'] as String,
+                    kind: s['kind'] as String,
+                    envelopeB64: s['env'] as String,
+                    openMeta: s['openMeta'] as Map,
+                    version: s['version'] as int,
+                    syncedVersion: s['syncedVersion'] as int,
+                    updatedAt: s['updatedAt'] as String,
+                    dirty: s['dirty'] as bool,
+                    text: s['text'] as String,
+                    meta: s['meta'] as Map);
+              } catch (_) {} // один сбой не бросает остальные reinsert
             }
+            await notes.refresh();
           },
         ),
       ),
@@ -138,10 +151,14 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
                       ),
                       IconButton(
                         icon: const Icon(Icons.delete_forever_outlined),
-                        tooltip: 'Убрать из списка (M3: purge на сервере)',
+                        tooltip: 'Убрать из списка',
                         onPressed: () async {
-                          await ref.read(daoProvider).deleteItem(n.id);
-                          await ref.read(notesProvider.notifier).refresh();
+                          // v1.7: handles снимаем сейчас — SnackBarAction может
+                          // дожить до disposal экрана, ref будет мёртв
+                          final dao = ref.read(daoProvider);
+                          final notes = ref.read(notesProvider.notifier);
+                          await dao.deleteItem(n.id);
+                          await notes.refresh();
                           if (!context.mounted) return;
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
@@ -152,7 +169,20 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
                                   '«${n.title.isEmpty ? kUntitled : n.title}» — убрано из списка'),
                               action: SnackBarAction(
                                 label: 'Отменить',
-                                onPressed: () => _reinsert(ref, n),
+                                onPressed: () async {
+                                  await dao.upsertDecrypted(
+                                      id: n.id,
+                                      kind: n.kind,
+                                      envelopeB64: n.envelopeB64,
+                                      openMeta: n.openMeta,
+                                      version: n.version,
+                                      syncedVersion: n.syncedVersion,
+                                      updatedAt: n.updatedAt,
+                                      dirty: n.dirty,
+                                      text: n.text,
+                                      meta: n.meta);
+                                  await notes.refresh();
+                                },
                               ),
                             ),
                           );

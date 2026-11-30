@@ -19,6 +19,10 @@ class NoteRow {
   final String title;
   final String text;
   final Map meta;
+  /// v1.7: конверт не открылся текущим MK. Такая строка — НЕ пустая заметка:
+  /// любые пути записи (saveNote/pin/trash/restore/editor) обязаны её отклонять,
+  /// иначе пустой placeholder перезапечатает и затрёт реальный контент на сервере.
+  final bool undecryptable;
 
   NoteRow({
     required this.id,
@@ -32,6 +36,7 @@ class NoteRow {
     required this.title,
     required this.text,
     required this.meta,
+    this.undecryptable = false,
   });
 
   bool get deleted => meta['deleted'] == true;
@@ -151,6 +156,20 @@ class Dao {
     });
   }
 
+  /// v1.7: пакетное удаление в ОДНОЙ транзакции («Очистить список» раньше
+  /// шло N отдельными txn — убийство процесса посреди цикла оставляло
+  /// полупустую корзину).
+  Future<void> deleteItems(List<String> ids) async {
+    if (ids.isEmpty) return;
+    await db.transaction(() async {
+      for (final id in ids) {
+        await (db.delete(db.items)..where((t) => t.id.equals(id))).go();
+        await (db.delete(db.ghosts)..where((t) => t.id.equals(id))).go();
+        await db.customStatement('DELETE FROM items_fts WHERE id = ?', [id]);
+      }
+    });
+  }
+
   Future<NoteRow?> loadItem(core.SyncClient c, String id) async {
     final it = c.items[id];
     if (it == null) return null;
@@ -210,6 +229,7 @@ class Dao {
   Future<void> markAllDirtyAndResetCursor() => db.transaction(() async {
         await db.customUpdate('UPDATE items SET dirty = 1');
         await metaSet('cursor', '0');
+        await _bumpEpoch(); // v1.7
       });
 
   /// v1.2 ФИЧА 7: полная зачистка локальных данных (items/ghosts/FTS).
@@ -219,7 +239,15 @@ class Dao {
         await db.delete(db.ghosts).go();
         await db.customStatement('DELETE FROM items_fts');
         await metaSet('cursor', '0');
+        await _bumpEpoch(); // v1.7
       });
+
+  /// v1.7: поколение БД — сигнал in-flight sync-циклам сбросить свой снимок
+  /// (см. DriftSyncStore._epochIntact).
+  Future<void> _bumpEpoch() async {
+    final cur = int.tryParse(await metaGet('dbEpoch') ?? '0') ?? 0;
+    await metaSet('dbEpoch', '${cur + 1}');
+  }
 
   Future<List<String>> dirtyIds() async {
     final q = db.select(db.items)..where((t) => t.dirty.equals(true));

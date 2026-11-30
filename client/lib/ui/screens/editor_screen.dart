@@ -98,11 +98,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
           meta: res.meta,
         );
       } catch (_) {
+        // v1.7: нечитаемый конверт открываем read-only с баннером — слепая
+        // правка и перезапечат удаляются (см. orchestrator.saveNote гейт).
         row = NoteRow(
           id: r.id, kind: r.kind, envelopeB64: r.bodyEnvelopeB64,
           openMeta: jsonDecode(r.openMeta) as Map, version: r.version,
           syncedVersion: r.syncedVersion, updatedAt: r.updatedAt,
-          dirty: r.dirty, title: kUntitled, text: '', meta: const {});
+          dirty: r.dirty, title: kUntitled, text: '', meta: const {},
+          undecryptable: true);
       }
     }
     if (!mounted) return;
@@ -111,7 +114,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
       _loading = false;
       _ctl.text = row?.text ?? '';
       // пустая (в т.ч. только что созданная) — сразу редактор; с текстом — просмотр
-      _editing = widget.startEditing || (row?.text ?? '').isEmpty;
+      _editing = widget.startEditing ||
+          ((row?.text ?? '').isEmpty && row?.undecryptable != true);
     });
     // Any controller change after the initial load is a local edit — typing
     // through CodeEditor AND programmatic edits (tests) mark the buffer dirty.
@@ -140,7 +144,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     final meta = Map.of(_row!.meta);
     meta['title'] = !text.contains('\n') ? text : text.substring(0, text.indexOf('\n'));
     // fire-and-forget: the drift write completes even after the widget is gone
-    _orch?.saveNote(widget.noteId, text, meta);
+    // v1.7: saveNote бросает StateError('undecryptable') — молча гасим (write
+    // уже запрещён на уровне оркестратора, бэкап-данные целы).
+    _orch?.saveNote(widget.noteId, text, meta)?.catchError((_) {});
   }
 
   Future<void> _save() async {
@@ -149,7 +155,19 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     final text = _ctl.text;
     final meta = Map.of(_row!.meta);
     meta['title'] = !text.contains('\n') ? text : text.substring(0, text.indexOf('\n'));
-    await ref.read(orchestratorProvider).saveNote(widget.noteId, text, meta);
+    try {
+      await ref.read(orchestratorProvider).saveNote(widget.noteId, text, meta);
+    } on StateError catch (e) {
+      if (e.message != 'undecryptable') rethrow;
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            key: Key('save-refused-snackbar'),
+            content: Text(
+                'Заметка не открывается текущим ключом — изменение отклонено, '
+                'данные не перезаписаны')));
+      }
+      return;
+    }
     if (mounted) await ref.read(notesProvider.notifier).refresh();
   }
 
@@ -212,7 +230,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                 key: const Key('note-edit'),
                 tooltip: 'Редактировать',
                 icon: const Icon(Icons.edit_outlined),
-                onPressed: () => setState(() => _editing = true),
+                // v1.7: нечитаемую заметку редактировать нельзя (риск затирания)
+                onPressed: row != null && row.undecryptable
+                    ? null
+                    : () => setState(() => _editing = true),
               ),
               IconButton(
                 key: const Key('note-copy'),
@@ -258,6 +279,29 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
         body: Column(
           children: [
             ConflictBanner(hasConflict: conflict),
+            if (row != null && row.undecryptable)
+              Material(
+                key: const Key('undecryptable-banner'),
+                color: cs.errorContainer,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  child: Row(
+                    children: [
+                      Icon(Icons.lock_outline,
+                          size: 18, color: cs.onErrorContainer),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Заметка не открывается текущим ключом. Правка '
+                          'заблокирована, чтобы не перезаписать данные.',
+                          style: TextStyle(
+                              fontSize: 13, color: cs.onErrorContainer),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             Expanded(
               child: (!_editing || _preview)
                   ? SelectionArea(

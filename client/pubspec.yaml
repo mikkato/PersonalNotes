@@ -2,7 +2,7 @@ name: personalnotes
 description: "PersonalNotes — E2EE notes client (M2)."
 publish_to: 'none'
 
-version: 1.6.1+9
+version: 1.7.0+10
 
 environment:
   sdk: ^3.14.0
@@ -13,6 +13,8 @@ dependencies:
   flutter_localizations:
     sdk: flutter
   intl: any
+  # v1.7: явная зависимость — sha256-отпечаток MK для сброса dec-кэша
+  crypto: ^3.0.5
 
   cupertino_icons: ^1.0.8
 
