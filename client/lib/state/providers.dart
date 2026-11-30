@@ -10,6 +10,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../db/dao.dart';
 import '../db/database.dart';
 import '../crypto/session.dart';
+import '../llm/llm_client.dart';
+import '../llm/llm_settings.dart';
 import '../strings.dart';
 import '../sync/io_transport.dart';
 import '../sync/orchestrator.dart';
@@ -82,12 +84,15 @@ class NotesState {
   /// v1.4.1 статус-бар: все живые заметки (до фильтров) и их размер в памяти
   final int allCount;
   final int allBytes;
+  /// v1.7.3: живые строки (для детектора похожих) — id -> row.
+  final Map<String, NoteRow> allLive;
   const NotesState(
       {this.notes = const [],
       this.snippets = const {},
       this.loading = true,
       this.allCount = 0,
-      this.allBytes = 0});
+      this.allBytes = 0,
+      this.allLive = const {}});
 }
 
 enum SortMode { modifiedDesc, modifiedAsc, createdDesc, createdAsc, alphaAsc, alphaDesc }
@@ -230,7 +235,8 @@ class NotesNotifier extends StateNotifier<NotesState> {
         loading: false,
         allCount: live.length,
         allBytes:
-            live.fold<int>(0, (s, n) => s + n.envelopeB64.length));
+            live.fold<int>(0, (s, n) => s + n.envelopeB64.length),
+        allLive: {for (final n in live) n.id: n});
   }
 
   void setQuery(String q) {
@@ -443,3 +449,51 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
 final settingsProvider =
     StateNotifierProvider<SettingsNotifier, AppSettings>(
         (ref) => SettingsNotifier());
+
+// ---- ИИ-ассистент (v1.7.3) ----
+
+final llmSettingsStoreProvider = Provider<LlmSettingsStore>((ref) {
+  // flutter test: канал плагина secure storage недоступен — мем-стор
+  // (тот же контракт, что у MkSession.mkOverrideForTest)
+  if (Platform.environment.containsKey('FLUTTER_TEST')) {
+    return LlmSettingsStore(memStore: {});
+  }
+  return LlmSettingsStore();
+});
+
+class LlmSettingsNotifier extends StateNotifier<LlmSettings> {
+  final LlmSettingsStore _store;
+  LlmSettingsNotifier(this._store) : super(const LlmSettings()) {
+    load();
+  }
+
+  Future<void> load() async {
+    final s = await _store.load();
+    // таймер-сборщик Riverpod в тестах: не трогать state после dispose
+    if (mounted) state = s;
+  }
+
+  Future<void> save(
+          {required String baseUrl,
+          required String model,
+          required bool enabled}) async =>
+      state = await _store.save(
+          baseUrl: baseUrl.trim(), model: model.trim(), enabled: enabled);
+
+  Future<void> setApiKey(String key) async {
+    await _store.setApiKey(key);
+    state = state.copyWith(hasKey: key.isNotEmpty);
+  }
+
+  Future<String?> apiKey() => _store.apiKey();
+}
+
+final llmSettingsProvider =
+    StateNotifierProvider<LlmSettingsNotifier, LlmSettings>(
+        (ref) => LlmSettingsNotifier(ref.watch(llmSettingsStoreProvider)));
+
+/// null, пока ассистент не настроен — UI скрывает кнопки целиком.
+final llmClientProvider = Provider<LlmClient?>((ref) {
+  final s = ref.watch(llmSettingsProvider);
+  return s.configured ? LlmClient() : null;
+});

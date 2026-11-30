@@ -22,6 +22,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pncore/pncore.dart' as core;
 import 'package:personalnotes/crypto/biometric_unlock.dart';
 import 'package:personalnotes/crypto/session.dart';
+import 'package:personalnotes/llm/llm_settings.dart';
 import 'package:personalnotes/db/dao.dart';
 import 'package:personalnotes/db/database.dart';
 import 'package:personalnotes/main.dart';
@@ -181,6 +182,8 @@ void main() {
     final container = ProviderContainer(overrides: [
       databaseProvider.overrideWithValue(db),
       mkSessionProvider.overrideWithValue(session),
+      llmSettingsStoreProvider
+          .overrideWithValue(LlmSettingsStore(memStore: {})),
     ]);
     addTearDown(container.dispose);
     // warm the biometric providers so logout must invalidate live state

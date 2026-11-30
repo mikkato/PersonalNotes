@@ -15,6 +15,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pncore/pncore.dart' as core;
 import 'package:personalnotes/crypto/session.dart';
+import 'package:personalnotes/llm/llm_settings.dart';
 import 'package:personalnotes/db/dao.dart';
 import 'package:personalnotes/db/database.dart';
 import 'package:personalnotes/main.dart';
@@ -77,6 +78,9 @@ void main() {
     container = ProviderContainer(overrides: [
       databaseProvider.overrideWithValue(db),
       mkSessionProvider.overrideWithValue(session),
+      // v1.7.3: LLM-настройки на мем-сторе — без плагина secure storage
+      llmSettingsStoreProvider
+          .overrideWithValue(LlmSettingsStore(memStore: {})),
     ]);
   });
   tearDown(() async {

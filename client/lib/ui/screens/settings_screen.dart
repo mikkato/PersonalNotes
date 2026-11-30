@@ -13,6 +13,8 @@ import '../../sync/orchestrator.dart';
 import '../../sync/ping.dart';
 import '../../util/applog.dart';
 import '../user_error.dart';
+import '../llm_settings_tile.dart';
+import 'duplicates_screen.dart';
 import 'log_viewer_screen.dart';
 import 'export_screen.dart';
 
@@ -385,6 +387,19 @@ class SettingsScreen extends ConsumerWidget {
           const Divider(),
           const ConnectionTestTile(),
           const Divider(),
+          const LlmSettingsSection(),
+          const Divider(),
+          ListTile(
+            key: const Key('settings-duplicates'),
+            leading: const Icon(Icons.copy_all_outlined),
+            title: const Text('Похожие заметки'),
+            subtitle: const Text(
+                'локальный поиск повторов — без сети и ИИ'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => const DuplicatesScreen())),
+          ),
+          const Divider(),
           ListTile(
             title: const Text('Синхронизация'),
             subtitle: Text('фаза: ${sync.phase}, курсор: ${sync.cursor}, '
@@ -550,6 +565,14 @@ class SettingsScreen extends ConsumerWidget {
               // UnlockScreen button cannot resurrect from cached state.
               await ref.read(mkSessionProvider).clearAll();
               AppLog.i('auth', 'выход — локальные ключи удалены');
+              // v1.7.3: ключ LLM-провайдера не должен пережить выход
+              // (best-effort с таймаутом: вне Android канал плагина может и
+              // не ответить — logout не должен на этом зависать)
+              try {
+                await ref.read(llmSettingsProvider.notifier).setApiKey('');
+              } catch (e) {
+                AppLog.e('llm', e);
+              }
               await ref.read(daoProvider).metaDelete('biometric_unlock');
               ref.invalidate(biometricEnabledProvider);
               ref.invalidate(canBiometricUnlockProvider);

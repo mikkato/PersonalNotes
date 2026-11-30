@@ -17,6 +17,7 @@ import '../../state/providers.dart';
 import '../../sync/orchestrator.dart';
 import '../../strings.dart';
 import '../widgets/tag_chips.dart';
+import '../llm_actions.dart';
 import 'history_screen.dart';
 
 /// v1.4.1: язык заметки = правила markdown + ЖИРНАЯ первая строка (название
@@ -259,6 +260,17 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                 icon: Icon(_preview ? Icons.edit : Icons.visibility_outlined),
                 onPressed: () => setState(() => _preview = !_preview),
               ),
+              // v1.7.3: ИИ-ассистент — только когда настроен и заметка читаема
+              if (ref.watch(llmClientProvider) != null &&
+                  row?.undecryptable != true)
+                IconButton(
+                  key: const Key('note-llm'),
+                  tooltip: 'ИИ: структурировать',
+                  icon: const Icon(Icons.auto_awesome_outlined),
+                  onPressed: _llmBusy
+                      ? null
+                      : () => _runLlm(),
+                ),
               IconButton(
                 tooltip: 'История',
                 icon: const Icon(Icons.history),
@@ -383,6 +395,46 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     _ctl.replaceSelection(text);
     _onChanged('');
     setState(() {}); // тулбар/подсветка обновятся сами, каретка — нет
+  }
+
+  bool _llmBusy = false;
+
+  /// v1.7.3: ИИ-ассистент. Снимок текста до запроса; если за время запроса
+  /// пользователь что-то напечатал — предложение не подменяет ввод, а
+  /// предлагается как дополнение внизу. Применение идёт через обычный путь
+  /// контроллера → дебаунс → orchestrator.saveNote (гейт undecryptable и
+  /// история версий работают как для любой правки).
+  Future<void> _runLlm() async {
+    _debounce?.cancel();
+    _flushSynced();
+    final snapshot = _ctl.text;
+    setState(() => _llmBusy = true);
+    String? result;
+    try {
+      result = await runLlmAssistant(context, ref, snapshot);
+    } finally {
+      if (mounted) setState(() => _llmBusy = false);
+    }
+    if (result == null || !mounted) return;
+    final current = _ctl.text;
+    if (current != snapshot) {
+      // текст менялся, пока модель думала — не затираем, дописываем
+      final tail = current.endsWith('\n') ? '' : '\n';
+      _ctl.text = '$current$tail\n$result\n';
+    } else {
+      _ctl.text = result;
+    }
+    _onChanged('');
+    final m = ScaffoldMessenger.of(context);
+    m.clearSnackBars();
+    m.showSnackBar(
+        const SnackBar(content: Text('Применено — откат через «История»')));
+    Timer(const Duration(milliseconds: 2100), () {
+      try {
+        m.hideCurrentSnackBar();
+      } catch (_) {}
+    });
+    setState(() {});
   }
 
   /// B/I-style wrap of selection (or insert markers at caret) in re_editor.
