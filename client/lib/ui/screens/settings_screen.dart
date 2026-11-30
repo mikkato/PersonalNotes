@@ -13,6 +13,7 @@ import '../../sync/orchestrator.dart';
 import '../../sync/ping.dart';
 import '../../util/applog.dart';
 import '../user_error.dart';
+import '../widgets/update_tile.dart';
 import 'llm_endpoint_screen.dart';
 import 'duplicates_screen.dart';
 import 'log_viewer_screen.dart';
@@ -563,6 +564,8 @@ class SettingsScreen extends ConsumerWidget {
               }
             },
           ),
+          const Divider(),
+          const UpdateTile(),
           const Divider(),
           ListTile(
             key: const Key('logout'),
