@@ -51,8 +51,13 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
     // тапа по кнопке). Отказ/ошибка — остаёмся на форме с паролем (он и так
     // под кнопкой). Только Android: на тест-хостах плагина нет, а авточеллендж
     // ломал бы widget-тесты (тот же паттерн, что connectivity-гейт).
+    // v1.7.1: после cold start (снятие задачи свайпом → повторный запуск)
+    // BiometricPrompt на части прошивок мгновенно отваливается, если вызвать
+    // его до полного foreground: ждём первый кадр + короткий паузу, и при
+    // ошибке НЕ отмены делаем один ретрай.
     if (Platform.isAndroid && widget.autoChallenge) {
-      Future.microtask(() async {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        await Future.delayed(const Duration(milliseconds: 400));
         if (!mounted || _busy) return;
         if (await ref.read(daoProvider).metaGet('biometric_unlock') != '1') {
           return;
@@ -60,7 +65,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
         if (!mounted) return;
         if (!await ref.read(biometricUnlockProvider).deviceSupported()) return;
         if (!mounted) return;
-        _unlockBiometric();
+        await _autoChallenge();
       });
     }
   }
@@ -108,10 +113,27 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
     }
   }
 
+  /// v1.7.1: авто-челлендж на старте/блокировке. При транзиентной ошибке
+  /// прошивки (не отказе пользователя) — один ретрай: после cold start
+  /// BiometricPrompt на части ROM отваливается при гонке с Activity resume.
+  Future<void> _autoChallenge() async {
+    try {
+      await _unlockBiometric(retryOnCancel: false);
+    } on BiometricAuthFailed catch (e) {
+      if (e.reason == 'error' && mounted) {
+        AppLog.i('unlock', 'авто-челлендж сорвался — один ретрай');
+        await Future.delayed(const Duration(milliseconds: 600));
+        if (mounted && _busy) return; // параллельный ручной тап
+        if (!mounted) return;
+        await _unlockBiometric(retryOnCancel: false);
+      }
+    }
+  }
+
   /// Biometric / device-PIN path (opt-in, v1): system challenge → mk_unlock
   /// from secure storage → exactly the same post-unlock flow as password.
   /// The password field below always remains the fallback.
-  Future<void> _unlockBiometric() async {
+  Future<void> _unlockBiometric({bool retryOnCancel = true}) async {
     setState(() {
       _busy = true;
       _error = null;
@@ -119,10 +141,22 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
     try {
       await ref.read(biometricUnlockProvider).ensureAuthenticated();
       final session = ref.read(mkSessionProvider);
-      final mk = await session.readBiometricMk();
+      var mk = await session.readBiometricMk();
+      if (mk == null && retryOnCancel) {
+        // v1.7.1: байты biometric-копии пропали (keystore инвалидирован —
+        // новая биометрия/сброс). НЕ сносим opt-in молча: просим челлендж
+        // ещё раз и перезаряжаем копию (ниже), чтобы пользователь не
+        /// скатывался к паролю навсегда.
+        AppLog.i('unlock', 'mk_unlock пуст — перезаряд после челленджа');
+        if (await session.restore()) {
+          final fresh = session.mk;
+          if (fresh != null) {
+            await session.storeBiometricMk(fresh);
+            mk = fresh;
+          }
+        }
+      }
       if (mk == null) {
-        // flag set but bytes gone/stale (keystore wiped, reinstall of data):
-        // silently clear the opt-in and fall back to the password path.
         await ref.read(daoProvider).metaDelete('biometric_unlock');
         ref.invalidate(canBiometricUnlockProvider);
         if (!mounted) return;
