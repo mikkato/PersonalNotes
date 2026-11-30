@@ -15,6 +15,7 @@ import 'screens/settings_screen.dart';
 import 'screens/tags_screen.dart';
 import 'screens/trash_screen.dart';
 import 'screens/unlock_screen.dart';
+import 'screens/about_screen.dart';
 import 'widgets/status_bar.dart';
 
 /// 3-pane shell (design §6): ≥600dp → NavigationRail + list + editor;
@@ -161,6 +162,14 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
               onPressed: () => Navigator.of(context).push(MaterialPageRoute(
                   builder: (_) => const SettingsScreen())),
             ),
+            // v1.6: «О программе» рядом с настройками
+            IconButton(
+              key: const Key('about-entry'),
+              icon: const Icon(Icons.info_outline),
+              tooltip: 'О программе',
+              onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => const AboutScreen())),
+            ),
           ],
         ),
         body: body,
@@ -206,10 +215,25 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
                 alignment: Alignment.bottomCenter,
                 child: Padding(
                   padding: const EdgeInsets.only(bottom: 16),
-                  child: FloatingActionButton(
-                      heroTag: 'rail-new',
-                      onPressed: () => _createNote(wide),
-                      child: const Icon(Icons.add)),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // v1.6: «О программе» под Настройками rail
+                      IconButton(
+                        key: const Key('about-entry'),
+                        icon: const Icon(Icons.info_outline),
+                        tooltip: 'О программе',
+                        onPressed: () => Navigator.of(context)
+                            .push(MaterialPageRoute(
+                                builder: (_) => const AboutScreen())),
+                      ),
+                      const SizedBox(height: 8),
+                      FloatingActionButton(
+                          heroTag: 'rail-new',
+                          onPressed: () => _createNote(wide),
+                          child: const Icon(Icons.add)),
+                    ],
+                  ),
                 ),
               ),
             ),

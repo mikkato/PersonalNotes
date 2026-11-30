@@ -1,10 +1,14 @@
 package ru.mytolm.personalnotes
 
+import android.app.ActivityManager
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
+import android.content.BatteryManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterFragmentActivity
@@ -71,6 +75,52 @@ class MainActivity : FlutterFragmentActivity() {
                         val v = deviceWasLocked && !stillLocked
                         deviceWasLocked = false
                         result.success(v)
+                    }
+                    "deviceInfo" -> {
+                        // «О программе»: железо/память/диск — из системы
+                        val am = getSystemService(Context.ACTIVITY_SERVICE)
+                                as ActivityManager
+                        val mi = ActivityManager.MemoryInfo()
+                        am.getMemoryInfo(mi)
+                        val dm = android.os.StatFs(
+                            dataDir.absolutePath)
+                        val pi = packageManager
+                            .getPackageInfo(packageName, 0)
+                        result.success(mapOf(
+                            "model" to "${Build.MANUFACTURER} ${Build.MODEL}",
+                            "android" to Build.VERSION.RELEASE,
+                            "sdk" to Build.VERSION.SDK_INT,
+                            "ramTotal" to mi.totalBytes,
+                            "ramAvail" to mi.availMem,
+                            "diskTotal" to dm.totalBytes,
+                            "diskFree" to dm.availableBytes,
+                            "appVersion" to (pi.longVersionCode
+                                .let { pi.versionName }),
+                            "appBuild" to (
+                                if (android.os.Build.VERSION.SDK_INT >= 28)
+                                    pi.longVersionCode
+                                else pi.versionCode.toLong()),
+                            "battery" to run {
+                                val bi = IntentFilter(
+                                    Intent.ACTION_BATTERY_CHANGED)
+                                    .let { registerReceiver(null, it) }
+                                val lvl = bi?.getIntExtra(
+                                    BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                                val scale = bi?.getIntExtra(
+                                    BatteryManager.EXTRA_SCALE, -1) ?: -1
+                                if (lvl >= 0 && scale > 0)
+                                    lvl * 100 / scale else -1
+                            },
+                        ))
+                    }
+                    "openUrl" -> {
+                        try {
+                            startActivity(Intent(Intent.ACTION_VIEW,
+                                Uri.parse(call.argument<String>("url"))))
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
                     }
                     else -> result.notImplemented()
                 }
