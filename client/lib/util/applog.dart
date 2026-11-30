@@ -26,6 +26,26 @@ class AppLog {
   static final Queue<LogLine> _lines = Queue<LogLine>();
   static final List<void Function()> _listeners = [];
 
+  /// Ошибка/исключение: tag + текст + короткий стектрейс (первые кадры,
+  /// без секретов — стектрейсы не содержат содержимого заметок).
+  static void e(String tag, Object error, [StackTrace? st]) {
+    final msg = StringBuffer('ERROR: $error');
+    if (st != null) {
+      final frames = st.toString().trimRight().split('\n')
+          .where((l) => l.trim().startsWith('#'))
+          .take(8)
+          .join(' | ');
+      if (frames.isNotEmpty) msg.write('\n$frames');
+    }
+    _lines.addLast(LogLine(DateTime.now(), tag, msg.toString()));
+    while (_lines.length > _cap) {
+      _lines.removeFirst();
+    }
+    for (final l in List.of(_listeners)) {
+      l();
+    }
+  }
+
   /// Записать событие. [tag] — подсистема, [message] — без секретов.
   static void i(String tag, String message) {
     _lines.addLast(LogLine(DateTime.now(), tag, message));

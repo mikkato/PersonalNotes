@@ -95,7 +95,7 @@ class BiometricUnlockTile extends ConsumerWidget {
       }
     } catch (e) {
       AppLog.i('biometric', 'тумблер: челлендж не пройден — без изменений');
-      debugPrint('biometric toggle failed: $e');
+      AppLog.e('ui', 'biometric toggle failed: $e');
       if (context.mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(userError(e))));
@@ -180,7 +180,7 @@ class _ConnectionTestTileState extends ConsumerState<ConnectionTestTile> {
         _ => 'Сервер ответил ${r.status}',
       };
     } catch (e) {
-      debugPrint('connection test failed: $e');
+      AppLog.e('ui', 'connection test failed: $e');
       AppLog.i('net', 'тест соединения: недоступен — $e');
       msg = 'Сервер недоступен: ${userError(e)}';
     }
@@ -446,7 +446,7 @@ class SettingsScreen extends ConsumerWidget {
                 text = await File(path).readAsString();
                 records = parseSnapshot(text);
               } catch (e) {
-                debugPrint('import parse failed: $e');
+                AppLog.e('ui', 'import parse failed: $e');
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
                       key: Key('import-snackbar'),
@@ -494,7 +494,7 @@ class SettingsScreen extends ConsumerWidget {
                     onAccess: (a) =>
                         ref.read(accessTokenProvider.notifier).state = a);
               } catch (e) {
-                debugPrint('migrate failed: $e');
+                AppLog.e('ui', 'migrate failed: $e');
                 AppLog.i('migration', 'переезд отменён: новый сервер отверг креды/сеть');
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(const SnackBar(

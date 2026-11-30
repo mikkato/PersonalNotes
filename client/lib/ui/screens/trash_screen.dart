@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -30,6 +32,7 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
 
   @override
   void dispose() {
+    _snackGuard?.cancel();
     // вернуть основной список, если экран закрывают не в мусорку (back);
     // ref в dispose у Riverpod 2.6 не дёргаем — нотификатор законсервирован
     _notesNotifier?.setTrashMode(false);
@@ -37,6 +40,25 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
   }
 
   NotesNotifier? _notesNotifier;
+  Timer? _snackGuard;
+
+  /// v1.7.2: floating-снакбар над нижней навигацией не сворачивается по
+  /// duration (таймер ScaffoldMessenger сбрасывается перестройками оверлея,
+  /// тот же класс бага, что с undo-банером). Показ + явное гашение таймером.
+  void _showTempSnackBar(BuildContext context, SnackBar bar) {
+    final messenger = ScaffoldMessenger.of(context);
+    _snackGuard?.cancel();
+    messenger.clearSnackBars();
+    messenger.showSnackBar(bar);
+    final ms = bar.duration.inMilliseconds;
+    if (ms > 0 && ms < 60000) {
+      _snackGuard = Timer(Duration(milliseconds: ms + 100), () {
+        try {
+          messenger.hideCurrentSnackBar();
+        } catch (_) {}
+      });
+    }
+  }
 
   /// MAJOR (UX-7): «Очистить список» is destructive — AlertDialog confirm
   /// first, then undo snackbar (same affordance as single-delete undo).
@@ -87,7 +109,7 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
     await dao.deleteItems(trashed.map((n) => n.id).toList());
     await notes.refresh();
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
+    _showTempSnackBar(context,
       SnackBar(
         key: const Key('trash-empty-snackbar'),
         behavior: SnackBarBehavior.floating,
@@ -160,7 +182,7 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
                           await dao.deleteItem(n.id);
                           await notes.refresh();
                           if (!context.mounted) return;
-                          ScaffoldMessenger.of(context).showSnackBar(
+                          _showTempSnackBar(context,
                             SnackBar(
                               key: const Key('trash-remove-snackbar'),
                               behavior: SnackBarBehavior.floating,

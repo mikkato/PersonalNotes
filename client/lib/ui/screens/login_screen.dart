@@ -7,6 +7,7 @@ import '../recover_flow.dart';
 import '../user_error.dart';
 import 'recover_screen.dart';
 import 'unlock_screen.dart';
+import '../../util/applog.dart';
 
 /// Login: server URL + email + password (design §6 — no register button,
 /// no recovery-kit button in M2). Server checks the password itself (§7);
@@ -65,7 +66,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       await Navigator.of(context).pushReplacement(
           MaterialPageRoute(builder: (_) => const UnlockScreen()));
     } catch (e) {
-      debugPrint('login failed: $e'); // raw goes to logs, user gets mapped text
+      AppLog.e('ui', 'login failed: $e'); // raw goes to logs, user gets mapped text
       if (mounted) setState(() => _error = userError(e));
     } finally {
       if (mounted) setState(() => _busy = false);

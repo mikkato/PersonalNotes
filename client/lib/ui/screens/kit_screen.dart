@@ -49,7 +49,7 @@ class _KitScreenState extends State<KitScreen> {
       if (!mounted) return;
       setState(() => _kit = kit);
     } catch (e) {
-      debugPrint('kit generate failed: $e');
+      AppLog.e('ui', 'kit generate failed: $e');
       if (mounted) setState(() => _error = userError(e));
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -62,7 +62,7 @@ class _KitScreenState extends State<KitScreen> {
     try {
       await widget.exportFile(kit.fileBytes);
     } catch (e) {
-      debugPrint('kit export failed: $e');
+      AppLog.e('ui', 'kit export failed: $e');
       if (mounted) {
         setState(() => _error = 'не удалось сохранить файл: ${userError(e)}');
       }

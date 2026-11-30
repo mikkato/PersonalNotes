@@ -358,11 +358,31 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                 onWrap: (mark) => _applyMark(mark),
                 onList: () => _insertPrefix('- '),
                 onCheck: () => _insertPrefix('- [ ] '),
+                onPaste: _pasteClipboard,
               ),
           ],
         ),
       ),
     );
+  }
+
+  /// v1.7.2: re_editor 0.10 не рисует мобильный тулбар выделения, поэтому
+  /// «Вставить» живёт в тулбаре: буфер → вставка на место каретки (поверх
+  /// выделения), с отметкой dirty и дебаунс-сейвом как при обычном вводе.
+  Future<void> _pasteClipboard() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text;
+    if (text == null || text.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Буфер обмена пуст')));
+      }
+      return;
+    }
+    if (!mounted) return;
+    _ctl.replaceSelection(text);
+    _onChanged('');
+    setState(() {}); // тулбар/подсветка обновятся сами, каретка — нет
   }
 
   /// B/I-style wrap of selection (or insert markers at caret) in re_editor.
@@ -384,10 +404,12 @@ class _MarkdownToolbar extends StatelessWidget {
   final void Function(String mark) onWrap;
   final VoidCallback onList;
   final VoidCallback onCheck;
+  final VoidCallback? onPaste;
   const _MarkdownToolbar({
     required this.onWrap,
     required this.onList,
     required this.onCheck,
+    this.onPaste,
   });
 
   @override
@@ -416,6 +438,8 @@ class _MarkdownToolbar extends StatelessWidget {
                 _btn(Icons.link, 'Ссылка', () => onWrap('[]()'), cs),
                 _btn(Icons.format_list_bulleted, 'Список', onList, cs),
                 _btn(Icons.checklist, 'Чек-лист', onCheck, cs),
+                if (onPaste != null)
+                  _btn(Icons.content_paste, 'Вставить', onPaste!, cs),
               ],
             ),
           ),

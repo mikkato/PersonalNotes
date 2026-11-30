@@ -5,6 +5,7 @@ import 'package:pncore/pncore.dart' as core;
 import '../../state/providers.dart';
 import '../../state/api_provider.dart';
 import '../user_error.dart';
+import '../../util/applog.dart';
 
 /// History (design §6): revisions list from the API, line-diff vs current,
 /// Revert → POST /revert (If-Match as PUT).
@@ -31,7 +32,7 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
       final revs = await ref.read(apiClientProvider).revisions(widget.noteId);
       if (mounted) setState(() => _revisions = revs);
     } catch (e) {
-      debugPrint('history load failed: $e');
+      AppLog.e('ui', 'history load failed: $e');
       if (mounted) setState(() => _error = userError(e));
     }
   }
@@ -53,7 +54,7 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
       ref.read(orchestratorProvider).syncNow();
       Navigator.pop(context);
     } catch (e) {
-      debugPrint('revert failed: $e');
+      AppLog.e('ui', 'revert failed: $e');
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(userError(e))));

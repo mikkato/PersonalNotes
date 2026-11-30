@@ -1,3 +1,6 @@
+import 'dart:isolate';
+import 'dart:ui' show PlatformDispatcher;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -45,8 +48,27 @@ Future<void> initWorkManager() async {
 }
 
 void main() {
-  AppLog.i('app', 'приложение запущено');
+  // v1.7.2: любая ошибка приложения (виджеты/билд, unawaited futures,
+  // isolate) идёт в AppLog — экран «Журнал» показывает её без пересборки.
+  // Порядок: binding сначала, потом перехватчики (иначе onError не переживёт
+  // инициализацию), runApp внутри защищённой зоны.
   WidgetsFlutterBinding.ensureInitialized();
+  FlutterError.onError = (details) {
+    FlutterError.presentError(details);
+    AppLog.e('error',
+        'FlutterError: ${details.exception} [${details.library}]',
+        details.stack);
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    AppLog.e('error', 'Uncaught: $error', stack);
+    return false; // стандартная реакция (лог в консоль) сохраняется
+  };
+  Isolate.current.addErrorListener(RawReceivePort((pair) {
+    final err = pair as List;
+    AppLog.e('error', 'Isolate error: ${err.first}',
+        err.length > 1 ? err.last as StackTrace : null);
+  }).sendPort);
+  AppLog.i('app', 'приложение запущено');
   initWorkManager();
   runApp(appScope(AppDatabase.open()));
 }
