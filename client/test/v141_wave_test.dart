@@ -202,7 +202,7 @@ void main() {
     expect(icon.color, Colors.grey);
   });
 
-  testWidgets('undo snackbar in list lasts 30s', (tester) async {
+  testWidgets('undo snackbar in list lasts 2s and then vanishes', (tester) async {
     await seed(dao, '01UNDO00000000000000000U1', 'удоли');
     await pumpTree(tester, const ShellScreen());
     await settle(tester);
@@ -211,9 +211,26 @@ void main() {
     await settle(tester);
     final sb = tester
         .widget<SnackBar>(find.byKey(const Key('trash-undo-snackbar')));
-    expect(sb.duration, const Duration(seconds: 30));
-    // дождаться сгорания таймеров (snackbar 30с + scheduleSoon 2с)
-    await tester.pump(const Duration(seconds: 31));
+    expect(sb.duration, const Duration(seconds: 2));
+    // через 3 с банера быть не должно (ни самого снакбара, ни таймера-страховки)
+    await tester.pump(const Duration(seconds: 3));
     await settle(tester);
+    expect(find.byKey(const Key('trash-undo-snackbar')), findsNothing);
+  });
+
+  testWidgets('pull-to-refresh triggers syncNow and re-reads local db',
+      (tester) async {
+    await seed(dao, '01PULL00000000000000000P1', 'потяни');
+    await pumpTree(tester, const ShellScreen());
+    await settle(tester);
+    expect(find.byKey(const Key('notes-refresh')), findsOneWidget);
+    final refresh = tester.widget<RefreshIndicator>(
+        find.byKey(const Key('notes-refresh')));
+    // вызов onRefresh = синхронизация (SilentTransport отвечает 200) + refresh()
+    await refresh.onRefresh();
+    await settle(tester);
+    // заметка на месте — локальная БД перечитана без ошибок
+    expect(find.byKey(const Key('note-01PULL00000000000000000P1')),
+        findsOneWidget);
   });
 }

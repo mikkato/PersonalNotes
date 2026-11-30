@@ -33,8 +33,9 @@ class NotesListScreen extends ConsumerStatefulWidget {
 
 class _NotesListScreenState extends ConsumerState<NotesListScreen> {
   final _searchCtl = TextEditingController();
-  Timer? _undoGuard; // страховка исчезновения undo-банера (30 с)
+  Timer? _undoGuard; // страховка исчезновения undo-банера (2 с)
   int _undoGen = 0;
+  bool _refreshing = false;
 
   @override
   void dispose() {
@@ -48,10 +49,12 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
     await moveToTrash(ref, n);
     if (!mounted) return;
     final bar = SnackBar(
-      // v1.4.1: висит 30 с и сам исчезает (поле: 5 с не дочитывали)
+      // v1.6.1: по ТЗ банер живёт 2 с и гаснет сам (плавающий снакбар над
+      // bottomNavigationBar на устройстве не сворачивается по duration —
+      // поэтому гарантируем исчезновение явным таймером-страховкой).
       key: const Key('trash-undo-snackbar'),
       behavior: SnackBarBehavior.floating,
-      duration: const Duration(seconds: 30),
+      duration: const Duration(seconds: 2),
       content: Text(
           '«${n.title.isEmpty ? 'Без названия' : n.title}» — в корзине'),
       action: SnackBarAction(
@@ -60,22 +63,38 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
       ),
     );
     final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars(); // старый банер не должен переживать новый
     messenger.showSnackBar(bar);
-    // На живом устройстве floating-снакбар над bottomNavigationBar не
-    // сворачивается по duration (таймер ScaffoldMessenger сбрасывается
-    // перестройками оверлея). Гарантируем исчезновение явным таймером:
-    // ровно через 30 с, если с тех пор банеров не показывали.
+    // Страховка: ровно через 2 с (плюс анимация) гасим банер явно, если с тех
+    // пор новых банеров не показывали. Работает даже когда таймер самого
+    // ScaffoldMessenger сбрасывается перестройками оверлея.
     _undoGuard?.cancel();
     final gen = ++_undoGen;
-    _undoGuard = Timer(const Duration(seconds: 30), () {
-      if (!mounted || gen != _undoGen) return;
-      messenger.hideCurrentSnackBar();
+    _undoGuard = Timer(const Duration(seconds: 2), () {
+      if (gen != _undoGen) return;
+      try {
+        messenger.hideCurrentSnackBar();
+      } catch (_) {}
     });
   }
 
   Future<void> _togglePin(NoteRow n) async {
     HapticFeedback.selectionClick(); // brief §4.3: pin toggle
     await togglePin(ref, n);
+  }
+
+  /// v1.6.1: pull-to-refresh = полная синхронизация с сервером (push→pull)
+  /// + перечиток локальной БД. syncNow() ждёт окончания цикла (мьютекс),
+  /// поэтому индикатор скрывается только по-настоящему после синхронизации.
+  Future<void> _syncAndRefresh() async {
+    if (_refreshing) return;
+    _refreshing = true;
+    try {
+      await ref.read(orchestratorProvider).syncNow();
+      if (mounted) await ref.read(notesProvider.notifier).refresh();
+    } finally {
+      _refreshing = false;
+    }
   }
 
   @override
@@ -205,9 +224,15 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
                       title: 'Заметок пока нет',
                       subtitle: 'Нажмите ✎, чтобы создать первую'))
               // SlidableAutoCloseBehavior: one open swipe at a time (FROZEN §2.2)
+              // v1.6.1: «потянуть вниз» = синхронизация с сервером + локальной БД
               : SlidableAutoCloseBehavior(
-              child: CustomScrollView(
+              child: RefreshIndicator(
+                key: const Key('notes-refresh'),
+                onRefresh: _syncAndRefresh,
+                child: CustomScrollView(
                 key: const Key('notes-list'),
+                // pull-to-refresh должен работать и на коротком списке
+                physics: const AlwaysScrollableScrollPhysics(),
                 // brief §5.3: scroll position survives process death
                 restorationId: 'noteList',
                 slivers: [
@@ -232,6 +257,7 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
                     ),
                   ),
                 ],
+              ),
               ),
             ),
           ),

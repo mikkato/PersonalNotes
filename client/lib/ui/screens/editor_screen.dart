@@ -260,11 +260,18 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
             ConflictBanner(hasConflict: conflict),
             Expanded(
               child: (!_editing || _preview)
-                  ? SingleChildScrollView(
-                      key: const Key('note-view'),
-                      restorationId: 'editorPreview/${widget.noteId}',
-                      padding: const EdgeInsets.all(16),
-                      child: MarkdownBody(data: _ctl.text),
+                  ? SelectionArea(
+                      // v1.6.1: в просмотре заметка рендерится как markdown и
+                      // текст выделяется жестом/долгим тапом — контекстное
+                      // меню Flutter даёт «Копировать» для выделенного фрагмента.
+                      key: const Key('note-view-select'),
+                      child: SingleChildScrollView(
+                        key: const Key('note-view'),
+                        restorationId: 'editorPreview/${widget.noteId}',
+                        padding: const EdgeInsets.all(16),
+                        child: MarkdownBody(
+                            data: _ctl.text, selectable: true),
+                      ),
                     )
                   : CodeEditor(
                       controller: _ctl,
