@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -27,6 +29,9 @@ class _LlmEndpointScreenState extends ConsumerState<LlmEndpointScreen> {
   String? _testMsg;
   bool _testOk = false;
   String? _urlErr;
+  bool _draftDirty = false; // пользователь уже печатал — черновик не подтирать
+  bool _restoring = false; // установка текста из черновика — не «правка»
+  Timer? _draftTimer;
 
   @override
   void initState() {
@@ -35,10 +40,54 @@ class _LlmEndpointScreenState extends ConsumerState<LlmEndpointScreen> {
     _url = TextEditingController(text: s.baseUrl);
     _model = TextEditingController(text: s.model);
     _key = TextEditingController(); // введённый ключ назад не показываем
+    for (final c in [_url, _model, _key]) {
+      c.addListener(_onEdit);
+    }
+    // v1.7.6: после блокировки стек гаснет на UnlockScreen и эта страница
+    // создаётся заново — поднимаем несохранённый черновик, иначе форма
+    // «пустая» именно в тот момент, когда пользователь к ней возвращается.
+    unawaited(_restoreDraft());
+  }
+
+  Future<void> _restoreDraft() async {
+    _restoring = true;
+    try {
+      final d = await ref.read(llmSettingsStoreProvider).loadDraft();
+      if (!mounted || _draftDirty) return;
+      if (d.baseUrl.isNotEmpty) _url.text = d.baseUrl;
+      if (d.model.isNotEmpty) _model.text = d.model;
+      if (d.hasKey) {
+        final k = await ref.read(llmSettingsStoreProvider).draftApiKey();
+        if (mounted && !_draftDirty && (k ?? '').isNotEmpty) _key.text = k!;
+      }
+    } finally {
+      _restoring = false;
+    }
+  }
+
+  /// Дебаунс 400 мс: на каждое нажатие клавиши писать в хранилище незачем,
+  /// но между паузами ввода состояние переживает смерть стека/процесса.
+  void _onEdit() {
+    if (_restoring) return;
+    _draftTimer?.cancel();
+    _draftDirty = true;
+    _draftTimer = Timer(const Duration(milliseconds: 400), () {
+      if (!mounted) return;
+      final store = ref.read(llmSettingsStoreProvider);
+      unawaited(store
+          .saveDraft(baseUrl: _url.text, model: _model.text)
+          .catchError((_) {}));
+      // ключ — секрет: только secure storage, тем же дебаунсом
+      unawaited(store.saveDraftKey(_key.text.trim()));
+    });
   }
 
   @override
   void dispose() {
+    _draftTimer?.cancel();
+    for (final c in [_url, _model, _key]) {
+      c.removeListener(_onEdit);
+    }
     _url.dispose();
     _model.dispose();
     _key.dispose();
@@ -153,6 +202,12 @@ class _LlmEndpointScreenState extends ConsumerState<LlmEndpointScreen> {
     AppLog.i('llm', 'эндпоинт сохранён и включён: $host');
     if (!mounted) return;
     _key.clear();
+    _draftTimer?.cancel();
+    _draftDirty = false;
+    unawaited(ref
+        .read(llmSettingsStoreProvider)
+        .clearDraft()
+        .catchError((_) {}));
     final m = ScaffoldMessenger.of(context);
     m.clearSnackBars();
     m.showSnackBar(const SnackBar(content: Text('Сохранено — ассистент включён')));

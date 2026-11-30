@@ -41,6 +41,13 @@ class LlmSettingsStore {
   static const _spBase = 'llm.baseUrl';
   static const _spModel = 'llm.model';
   static const _spEnabled = 'llm.enabled';
+  // v1.7.6: черновик страницы эндпоинта. Несохранённый ввод жил только в
+  // TextEditingController'ах — возврат после блокировки (стек гаснет на
+  // UnlockScreen) обнулял форму. Черновик персистится на каждое изменение:
+  // URL/модель в prefs, ключ в secure storage (тот же контур, что у ключа).
+  static const _spDraftBase = 'llm.draft_base';
+  static const _spDraftModel = 'llm.draft_model';
+  static const draftKeyKey = 'pn.llm_key_draft';
 
   final Map<String, String>? _memStore;
   LlmSettingsStore({Map<String, String>? memStore}) : _memStore = memStore;
@@ -118,8 +125,46 @@ class LlmSettingsStore {
 
   Future<String?> apiKey() => _read(keyKey);
 
+  // ---- черновик страницы эндпоинта (v1.7.6) ----
+
+  /// Сохраняет несохранённый ввод формы (вызывается на каждое изменение —
+  /// fire-and-forget из UI, поэтому ошибки глотаем внутри _write).
+  Future<void> saveDraft(
+      {required String baseUrl, required String model}) async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString(_spDraftBase, baseUrl);
+    await sp.setString(_spDraftModel, model);
+  }
+
+  Future<({String baseUrl, String model, bool hasKey})> loadDraft() async {
+    final sp = await SharedPreferences.getInstance();
+    final key = await _read(draftKeyKey);
+    return (
+      baseUrl: sp.getString(_spDraftBase) ?? '',
+      model: sp.getString(_spDraftModel) ?? '',
+      hasKey: (key ?? '').isNotEmpty,
+    );
+  }
+
+  /// Черновик ключа — тоже секрет: пишет/стирает только secure storage.
+  Future<void> saveDraftKey(String value) =>
+      value.isEmpty ? _remove(draftKeyKey) : _write(draftKeyKey, value);
+
+  Future<String?> draftApiKey() => _read(draftKeyKey);
+
+  /// После успешного сохранения формы: черновик больше не нужен.
+  Future<void> clearDraft() async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.remove(_spDraftBase);
+    await sp.remove(_spDraftModel);
+    await _remove(draftKeyKey);
+  }
+
   /// Вызывается из logout/clearAll: ключ провайдера не должен пережить выход.
-  Future<void> wipe() => _remove(keyKey);
+  Future<void> wipe() async {
+    await _remove(keyKey);
+    await _remove(draftKeyKey);
+  }
 }
 
 /// Валидация эндпоинта: только https (http режет Android-платформа для
