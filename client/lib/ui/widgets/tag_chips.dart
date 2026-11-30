@@ -1,6 +1,8 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import '../../util/note_format.dart';
+
 /// Small chip row for tags in the list (design checklist 25).
 class TagChips extends StatelessWidget {
   final List<String> tags;
@@ -32,18 +34,22 @@ class HtmlSnippet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // v1.7.7: markdown-разметку в фрагменте срезаем, но <b>-метки подсветки
+    // поиска сохраняем (чистим отдельно обычный текст и содержимое жирного).
     final spans = <TextSpan>[];
     var last = 0;
     for (final m in _re.allMatches(text)) {
       if (m.start > last) {
-        spans.add(TextSpan(text: text.substring(last, m.start)));
+        spans.add(TextSpan(text: plainPreview(text.substring(last, m.start))));
       }
       spans.add(TextSpan(
-          text: m.group(1),
+          text: plainPreview(m.group(1) ?? ''),
           style: const TextStyle(fontWeight: FontWeight.bold)));
       last = m.end;
     }
-    if (last < text.length) spans.add(TextSpan(text: text.substring(last)));
+    if (last < text.length) {
+      spans.add(TextSpan(text: plainPreview(text.substring(last))));
+    }
     return RichText(
       maxLines: 2,
       overflow: TextOverflow.ellipsis,

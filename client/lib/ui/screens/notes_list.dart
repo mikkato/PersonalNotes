@@ -10,6 +10,7 @@ import 'package:pncore/pncore.dart' as core;
 import '../../db/dao.dart';
 import '../../state/providers.dart';
 import '../../sync/orchestrator.dart';
+import '../../util/note_format.dart';
 import '../widgets/tag_chips.dart';
 
 /// Brief dp/sp table (FROZEN): row 68dp min / gutter 16 / sticky header 32 /
@@ -479,9 +480,11 @@ class NoteRowTile extends StatelessWidget {
                           const WidgetSpan(child: SizedBox(width: 4)),
                         ],
                         TextSpan(
+                          // v1.7.7: у markdown-заметок заголовок строки —
+                          // первая строка текста; без «#»/ссылок на входе
                           text: note.title.isEmpty
                               ? 'Без названия'
-                              : note.title,
+                              : plainPreview(note.title).trim(),
                           style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w600,
@@ -617,7 +620,10 @@ class EmptyStateWidget extends StatelessWidget {
 }
 
 String previewOf(String text, int lines) {
-  final ls = text.split('\n').where((l) => l.trim().isNotEmpty).take(lines);
+  // v1.7.7: у markdown-заметок предпросмотр без служебной разметки
+  // («## План» → «План») — формат определяется по содержанию текста.
+  final clean = looksLikeMarkdown(text) ? plainPreview(text) : text;
+  final ls = clean.split('\n').where((l) => l.trim().isNotEmpty).take(lines);
   return ls.join(' · ');
 }
 

@@ -16,6 +16,7 @@ import '../../db/dao.dart';
 import '../../state/providers.dart';
 import '../../sync/orchestrator.dart';
 import '../../strings.dart';
+import '../../util/note_format.dart';
 import '../widgets/tag_chips.dart';
 import '../llm_actions.dart';
 import 'history_screen.dart';
@@ -222,7 +223,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
         restorationId: 'editor/${widget.noteId}', // draft restore id (§5.3)
         appBar: AppBar(
           title: Text(row != null && row.title.isNotEmpty
-              ? row.title
+              // v1.7.7: markdown-разметку в заголовке не показываем
+              ? plainPreview(row.title).trim()
               : 'Без названия'),
           actions: [
             if (!_editing) ...[
@@ -362,6 +364,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                       ),
                     ),
             ),
+            // v1.7.7: строка статуса заметки — размер/строки/символы +
+            // определённый по содержанию формат (plain / markdown).
+            // В режиме редактирования считается по буферу (живой пересчёт
+            // на каждое изменение), в просмотре — по строке row.
+            _NoteStatusBar(
+                key: const Key('note-stats-bar'),
+                controller: _ctl,
+                editable: _editing && !_preview),
             // brief §2.6 FROZEN: markdown toolbar rides above the IME via
             // AnimatedPadding(viewInsets.bottom), 48dp row of 40dp icons.
             // v1.4: toolbar only in the editing mode (view = clean screen).
@@ -447,6 +457,70 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
   void _insertPrefix(String prefix) {
     _ctl.replaceSelection('\n$prefix');
     _onChanged('');
+  }
+}
+
+/// v1.7.7: нижняя строка статуса заметки (просмотр и редактирование):
+/// размер, строки, символы и определённый по содержанию формат. Считается
+/// по буферу контроллера — в режиме правки пересчёт на каждое изменение
+/// идёт через AnimatedBuilder, без пересборки всего редактора.
+class _NoteStatusBar extends StatelessWidget {
+  final CodeLineEditingController controller;
+  final bool editable;
+  const _NoteStatusBar({
+    super.key,
+    required this.controller,
+    required this.editable,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+
+    Widget frame(String t) {
+      final s = NoteStats.of(t);
+      final m = looksLikeMarkdown(t);
+      return Material(
+        color: cs.surfaceContainerHigh,
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+            child: Row(
+              children: [
+                Icon(m ? Icons.article_outlined : Icons.notes_outlined,
+                    size: 14, color: cs.onSurfaceVariant),
+                const SizedBox(width: 6),
+                Text(m ? 'Markdown' : 'Обычный текст',
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: cs.onSurfaceVariant)),
+                Expanded(
+                  child: Text(
+                    editable
+                        ? '${s.humanBytesShort} · ${s.lines} · ${s.chars}'
+                        : s.label,
+                    textAlign: TextAlign.end,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    // просмотр: строка статична; правка: пересчёт на каждое изменение
+    // контроллера (AnimatedBuilder не пересобирает CodeEditor)
+    if (!editable) return frame(controller.text);
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) => frame(controller.text),
+    );
   }
 }
 
