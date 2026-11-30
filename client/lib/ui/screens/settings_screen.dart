@@ -13,7 +13,7 @@ import '../../sync/orchestrator.dart';
 import '../../sync/ping.dart';
 import '../../util/applog.dart';
 import '../user_error.dart';
-import '../llm_settings_tile.dart';
+import 'llm_endpoint_screen.dart';
 import 'duplicates_screen.dart';
 import 'log_viewer_screen.dart';
 import 'export_screen.dart';
@@ -387,7 +387,19 @@ class SettingsScreen extends ConsumerWidget {
           const Divider(),
           const ConnectionTestTile(),
           const Divider(),
-          const LlmSettingsSection(),
+          ListTile(
+            key: const Key('settings-llm'),
+            leading: const Icon(Icons.auto_awesome_outlined),
+            title: const Text('ИИ-ассистент'),
+            subtitle: Text(ref
+                    .watch(llmSettingsProvider)
+                    .configured
+                ? 'вкл: ${Uri.tryParse(ref.watch(llmSettingsProvider).baseUrl)?.host ?? ''} · ${ref.watch(llmSettingsProvider).model}'
+                : 'выкл — заметки никуда не отправляются'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => const LlmEndpointScreen())),
+          ),
           const Divider(),
           ListTile(
             key: const Key('settings-duplicates'),
