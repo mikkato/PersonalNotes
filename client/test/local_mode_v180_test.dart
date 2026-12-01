@@ -2,10 +2,8 @@
 // пункт «Локальное хранилище» в настройках, выбор папки сохранения экспорта.
 library;
 
-import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
@@ -23,6 +21,7 @@ import 'package:personalnotes/sync/orchestrator.dart';
 import 'package:personalnotes/ui/screens/export_screen.dart';
 import 'package:personalnotes/ui/screens/local_storage_screen.dart';
 import 'package:personalnotes/ui/screens/login_screen.dart';
+import 'package:personalnotes/ui/screens/settings_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqlite3/open.dart' as sqlite_open;
 
@@ -189,13 +188,49 @@ void main() {
     expect(find.byKey(const Key('export-save-where')), findsNothing);
   });
 
+  testWidgets('настройки: тил «Локальное хранилище» только при local_only=1',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await dao.metaSet('server_url', 'http://localhost');
+    await dao.metaSet('email', 'x@y.z');
+    Future<void> pump() async {
+      await tester.pumpWidget(ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            mkSessionProvider.overrideWithValue(MkSession(memStore: {})),
+          ],
+          child: const MaterialApp(home: SettingsScreen())));
+      await tester.pumpAndSettle();
+    }
+
+    // без флага — тила нет
+    await pump();
+    expect(find.byKey(const Key('settings-local-storage')), findsNothing);
+
+    // с флагом — есть, ведёт на страницу хранилища
+    await dao.metaSet('local_only', '1');
+    await tester.pumpWidget(ProviderScope(
+        // новый контейнер = свежий резолв localOnlyProvider
+        key: UniqueKey(),
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          mkSessionProvider.overrideWithValue(MkSession(memStore: {})),
+        ],
+        child: const MaterialApp(home: SettingsScreen())));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+        find.byKey(const Key('settings-local-storage')), 200,
+        scrollable: find.byType(Scrollable).first);
+    expect(find.byKey(const Key('settings-local-storage')), findsOneWidget);
+  });
+
   test('LocalStorage.writeExport: ошибка канала превращается в Exception',
       () async {
     // канал не зарегистрирован под тестом — MissingPluginException из
     // invokeMapMethod обязан всплыть как ошибка записи (вызывающий слой
     // показывает её в _error), а не повесить экспорт
     final ls = LocalStorage();
-    expect(() => ls.writeExport('content://tree', 'a.json', [1, 2]),
+    expect(() => ls.writeExport('content://tree', 'a.json', bytes: [1, 2]),
         throwsA(anything));
   });
 }

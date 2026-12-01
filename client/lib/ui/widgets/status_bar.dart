@@ -75,6 +75,12 @@ class _SyncStatusBarState extends ConsumerState<SyncStatusBar>
 
   Future<void> _probe() async {
     if (!mounted) return;
+    // v1.8.0: в локальном режиме не дёргаем сеть вообще (ни ping, ни
+    // connectivity-решение не нужно — фаза 'local' рисуется текстом)
+    if (await ref.read(daoProvider).metaGet('local_only') == '1') {
+      if (mounted) setState(() => _server = _Server.gray);
+      return;
+    }
     List<ConnectivityResult> conn = const [];
     try {
       conn = await (widget.connectivity ??

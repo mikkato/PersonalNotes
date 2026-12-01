@@ -12,6 +12,16 @@ import '../util/applog.dart';
 /// перезапуск, доступ к обычным приватным каталогам системы не требуется.
 /// Гейт «локальный режим» (meta local_only) живёт отдельно — здесь только
 /// хранилище файлов. Тесты подменяют [channel] или весь сервис.
+
+/// Ошибка записи в SAF-папку с человекочитаемым текстом (показывается
+/// пользователю как есть, без translator-заглушек).
+class LocalWriteError implements Exception {
+  final String message;
+  LocalWriteError(this.message);
+  @override
+  String toString() => message;
+}
+
 class LocalStorage {
   static const channel = MethodChannel('pn/device');
 
@@ -40,18 +50,21 @@ class LocalStorage {
     }
   }
 
-  /// Записать файл в SAF-папку. Возвращает путь для показа пользователю;
-  /// ошибка — Exception с человекочитаемым текстом.
-  Future<String> writeExport(String uri, String name, List<int> bytes) async {
-    final r = await channel.invokeMapMethod<String, dynamic>('writeToFolder', {
+  /// Записать файл в SAF-папку. [srcPath] — готовый файл на диске (так
+  /// экспорт любого размера не упирается в лимит binder-транзакции).
+  /// Возвращает путь для показа пользователю; ошибка — Exception с
+  /// человекочитаемым текстом (ExportScreen показывает его как есть).
+  Future<String> writeExport(String uri, String name,
+      {String? srcPath, List<int>? bytes}) async {
+    assert(srcPath != null || bytes != null);
+    final r = await channel.invokeMapMethod<String, dynamic>(
+        'writeToFolder', <String, dynamic>{
       'uri': uri,
       'name': name,
-      // SAF-поток не любит гигантские строки; для экспорта в десятки МБ
-      // это приемлемо (запись одна, не на каждый кадр)
-      'dataB64': base64Encode(bytes),
+      if (srcPath != null) 'srcPath': srcPath else 'dataB64': base64Encode(bytes!),
     });
     if (r == null || r['ok'] != true) {
-      throw Exception(r?['error'] ?? 'запись не выполнена');
+      throw LocalWriteError(r?['error']?.toString() ?? 'запись не выполнена');
     }
     final path = r['path'] as String? ?? name;
     AppLog.i('storage', 'экспорт записан в папку: $path');

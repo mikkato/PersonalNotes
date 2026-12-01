@@ -74,9 +74,14 @@ class _LocalStorageScreenState extends ConsumerState<LocalStorageScreen> {
 
   Future<void> _forget() async {
     final uri = _folderUri;
-    if (uri == null) return;
-    await ref.read(localStorageProvider).forgetFolder(uri);
-    await ref.read(daoProvider).metaDelete('export_folder');
+    if (uri == null || _busy) return;
+    try {
+      await ref.read(localStorageProvider).forgetFolder(uri);
+      await ref.read(daoProvider).metaDelete('export_folder');
+    } catch (e) {
+      AppLog.e('storage', e);
+      if (mounted) setState(() => _error = 'Не удалось отозвать право');
+    }
     await _load();
   }
 

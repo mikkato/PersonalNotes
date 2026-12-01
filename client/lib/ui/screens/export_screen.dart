@@ -108,7 +108,7 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
           uri = picked;
           await ref.read(daoProvider).metaSet('export_folder', picked);
         }
-        final path = await ls.writeExport(uri, name, bytes);
+        final path = await ls.writeExport(uri, name, srcPath: tmp.path);
         doneMsg = 'Сохранено в папку: $path';
       }
       if (!mounted) return;
@@ -119,10 +119,13 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
       AppLog.e('ui', 'export failed: $e');
       if (mounted) {
         // StateError here is local ("нужна разблокировка") — actionable text
-        // survives; anything else goes through the transport mapper.
+        // survives; LocalWriteError carries the native folder-write reason;
+        // anything else goes through the transport mapper.
         setState(() => _error = e is StateError
             ? 'Экспорт не удался: ${e.message}'
-            : 'Экспорт не удался: ${userError(e)}');
+            : e is LocalWriteError
+                ? 'Не сохранилось: ${e.message}'
+                : 'Экспорт не удался: ${userError(e)}');
       }
     } finally {
       if (mounted) setState(() => _busy = false);

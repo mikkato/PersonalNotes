@@ -129,13 +129,17 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       }
       // BLOCKER-1: re-issue access/refresh on every unlock (server checks pw;
       // the same MK derivation proves it). Refresh lives in secure storage.
-      try {
-        final stored = await ref.read(daoProvider).metaGet('server_url');
-        final url = stored is String ? stored : ref.read(serverUrlProvider);
-        await mountAuth(ref, url, email, _pw.text,
-            ref.read(settingsProvider).deviceName);
-      } catch (_) {
-        // offline unlock still works; orchestrator rotates refresh on demand
+      // v1.8.0: в локальном режиме сервер не трогаем вообще — иначе креды
+      // ушли бы на произвольный сохранённый URL, а режим обещает ноль трафика.
+      if (await ref.read(daoProvider).metaGet('local_only') != '1') {
+        try {
+          final stored = await ref.read(daoProvider).metaGet('server_url');
+          final url = stored is String ? stored : ref.read(serverUrlProvider);
+          await mountAuth(ref, url, email, _pw.text,
+              ref.read(settingsProvider).deviceName);
+        } catch (_) {
+          // offline unlock still works; orchestrator rotates refresh on demand
+        }
       }
       await _finishUnlock(email);
     } catch (e) {
@@ -234,6 +238,8 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
   Future<void> _maybeShowKitScreen(String email) async {
     try {
       final dao = ref.read(daoProvider);
+      // v1.8.0: локальный режим — kit-статус у сервера не спрашиваем
+      if (await dao.metaGet('local_only') == '1') return;
       final stored = await dao.metaGet('server_url');
       final url = stored is String && stored.isNotEmpty
           ? stored

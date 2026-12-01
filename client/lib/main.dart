@@ -170,12 +170,15 @@ class _RootGateState extends ConsumerState<RootGate>
     if (restored) {
       // BLOCKER-1: boot refresh — if a refresh token is in secure storage but
       // no (live) access, rotate via POST /api/auth/refresh before first sync.
+      // v1.8.0: локальный режим — сеть не трогаем (токенов там всё равно нет).
       try {
-        final url = await dao.metaGet('server_url');
-        if (url != null) {
-          final t = await session.ensureAccessToken(url, httpPostJson,
-              current: ref.read(accessTokenProvider));
-          if (t != null) ref.read(accessTokenProvider.notifier).state = t;
+        if (await dao.metaGet('local_only') != '1') {
+          final url = await dao.metaGet('server_url');
+          if (url != null) {
+            final t = await session.ensureAccessToken(url, httpPostJson,
+                current: ref.read(accessTokenProvider));
+            if (t != null) ref.read(accessTokenProvider.notifier).state = t;
+          }
         }
       } catch (_) {
         // offline boot: orchestrator rotates on demand

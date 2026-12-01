@@ -109,6 +109,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       } else {
         await dao.metaDelete('local_only');
       }
+      // тил «Локальное хранилище» в настройках резолвится из meta — пусть
+      // увидит свежее значение без перезапуска процесса
+      ref.invalidate(localOnlyProvider);
       ref.read(serverUrlProvider.notifier).state = _server.text.trim();
       ref.read(emailProvider.notifier).state = _email.text.trim().toLowerCase();
       // BLOCKER-1: login issues access+refresh; mount them before Unlock.

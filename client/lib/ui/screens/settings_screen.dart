@@ -444,7 +444,8 @@ class SettingsScreen extends ConsumerWidget {
           ),
           const Divider(),
           // v1.8.0: появляется только если при стартовой настройке выбран
-          // режим «Хранить локально» (или включён позже — тем же путём).
+          // режим «Хранить локально». Снимается режим повторным входом без
+          // галочки (на экране входа).
           if (ref.watch(localOnlyProvider).valueOrNull == true)
             ListTile(
               key: const Key('settings-local-storage'),

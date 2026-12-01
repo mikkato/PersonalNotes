@@ -76,7 +76,14 @@ class MainActivity : FlutterFragmentActivity() {
                     uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or
                         Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                // грант не постоянный — писать после перезапуска нельзя;
+                // молча сохранить такой URI = обещать бэкап, который не выйдет
+                res?.error("not_persistable",
+                    "Система не дала постоянное право на эту папку: "
+                        + (e.message ?: ""), null)
+                return
+            }
             res?.success(uri.toString())
         }
     }
@@ -191,35 +198,75 @@ class MainActivity : FlutterFragmentActivity() {
                     "writeToFolder" -> {
                         val uri = call.argument<String>("uri")
                         val name = call.argument<String>("name")
+                        val srcPath = call.argument<String>("srcPath")
                         val b64 = call.argument<String>("dataB64")
-                        if (uri == null || name == null || b64 == null) {
-                            result.error("args", "uri/name/dataB64 required",
-                                null)
+                        if (uri == null || name == null ||
+                            (srcPath == null && b64 == null)) {
+                            result.error("args",
+                                "uri/name and srcPath|dataB64 required", null)
                             return@setMethodCallHandler
                         }
-                        try {
-                            val tree = Uri.parse(uri)
-                            val docTree =
-                                androidx.documentfile.provider.DocumentFile
-                                    .fromTreeUri(this, tree)
-                                ?: throw Exception("bad tree uri")
-                            // перезапись: то же имя — удалить старый файл
-                            docTree.findFile(name)?.delete()
-                            val out = docTree.createFile(
-                                "application/octet-stream", name)
-                                ?: throw Exception("createFile failed")
-                            contentResolver.openOutputStream(out.uri)?.use { os ->
-                                os.write(android.util.Base64.decode(
-                                    b64, android.util.Base64.DEFAULT))
+                        // I/O к DocumentsProvider — это IPC: на фоновой нити
+                        // (большой экспорт вешал бы UI), ответ — на UI-нить.
+                        // srcPath: читаем готовый временный файл с диска, а не
+                        // гоним мегабайты base64 через binder (лимит транзакции).
+                        Thread {
+                            try {
+                                val tree = Uri.parse(uri)
+                                val docTree =
+                                    androidx.documentfile.provider.DocumentFile
+                                        .fromTreeUri(this, tree)
+                                    ?: throw Exception("bad tree uri")
+                                // АТОМИНАРНО: пишем во временное имя, старый
+                                // бэкап удаляем только после успешной записи,
+                                // потом переименовываем. Сбой посередине не
+                                // оставляет пользователя без прошлой копии.
+                                val tmpName = ".pn-tmp-$name"
+                                docTree.findFile(tmpName)?.delete()
+                                val out = docTree.createFile(
+                                    "application/octet-stream", tmpName)
+                                    ?: throw Exception(
+                                        "папка не разрешила создать файл")
+                                contentResolver.openOutputStream(out.uri)?.use { os ->
+                                    if (srcPath != null) {
+                                        java.io.File(srcPath)
+                                            .inputStream().use { it.copyTo(os) }
+                                    } else {
+                                        os.write(android.util.Base64.decode(
+                                            b64, android.util.Base64.NO_WRAP))
+                                    }
+                                } ?: throw Exception(
+                                    "не удалось открыть файл для записи")
+                                // новый файл записан и закрыт — теперь можно
+                                // убрать старый, потом переименовать новый
+                                var overwriteWarn = false
+                                docTree.findFile(name)?.let { old ->
+                                    if (!old.delete()) overwriteWarn = true
+                                }
+                                val finalUri = try {
+                                    android.provider.DocumentsContract
+                                        .renameDocument(contentResolver,
+                                            out.uri, name) ?: out.uri
+                                } catch (_: Exception) {
+                                    out.uri
+                                }
+                                runOnUiThread {
+                                    result.success(mapOf(
+                                        "ok" to true,
+                                        // если старый файл не удалился —
+                                        // честим текстом, новый на месте
+                                        "path" to (if (overwriteWarn)
+                                            "$name (старая версия не удалена)"
+                                        else name)))
+                                }
+                            } catch (e: Exception) {
+                                runOnUiThread {
+                                    result.success(mapOf(
+                                        "ok" to false,
+                                        "error" to (e.message ?: "write failed")))
+                                }
                             }
-                            result.success(mapOf(
-                                "ok" to true,
-                                "path" to (docTree.uri.path ?: uri)))
-                        } catch (e: Exception) {
-                            result.success(mapOf(
-                                "ok" to false,
-                                "error" to (e.message ?: "write failed")))
-                        }
+                        }.start()
                     }
                     "forgetFolder" -> {
                         val uri = call.argument<String>("uri")
@@ -272,6 +319,14 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        // выбор папки прерван уничтожением активности — иначе Dart ждёт
+        // ответ MethodChannel вечно (зависший «Выбор папки…»)
+        pendingFolderResult?.let {
+            pendingFolderResult = null
+            try {
+                it.error("cancelled", "Выбор папки прерван", null)
+            } catch (_: Exception) {}
+        }
         try { unregisterReceiver(lockReceiver) } catch (_: Exception) {}
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             try {
