@@ -31,9 +31,9 @@ class UpdateService {
                 receiveTimeout: const Duration(seconds: 30),
                 headers: {'Accept': 'application/vnd.github+json'}));
 
-  /// 'v1.7.5' -> 10705 для сравнения с versionCode; не парсится -> null.
+  /// 'v1.7.5' -> 10705 для сравнения; не парсится -> null.
   static int? tagToCode(String tag) {
-    final m = RegExp(r'^v(\d+)\.(\d+)\.(\d+)').firstMatch(tag);
+    final m = RegExp(r'^v?(\d+)\.(\d+)\.(\d+)').firstMatch(tag);
     if (m == null) return null;
     return int.parse(m.group(1)!) * 10000 +
         int.parse(m.group(2)!) * 100 +
@@ -41,9 +41,12 @@ class UpdateService {
   }
 
   /// null = обновлений нет; бросает при сетевых ошибках (UI маппит).
+  /// v1.8.1: сравниваем versionName (1.8.0 = 10800), а НЕ buildNumber —
+  /// tagToCode никогда не сопоставим с versionCode (20/21), из-за чего
+  /// «обновление» предлагалось бы вечно.
   Future<UpdateInfo?> check() async {
     final pi = await PackageInfo.fromPlatform();
-    final cur = int.tryParse(pi.buildNumber) ?? 0;
+    final cur = tagToCode(pi.version) ?? 0;
     final r = await _dio.get<dynamic>(repoApi);
     final data = r.data is String
         ? _jsonDecode(r.data as String)
@@ -57,7 +60,7 @@ class UpdateService {
       final code = tagToCode(tag);
       final size = (a['size'] as num?)?.toInt() ?? 0;
       if (url.isEmpty || code == null) continue;
-      AppLog.i('update', 'текущая сборка $cur, релиз $tag ($code)');
+      AppLog.i('update', 'текущая версия ${pi.version} ($cur), релиз $tag ($code)');
       if (code > cur) return UpdateInfo(tag, url, size);
       return null;
     }
