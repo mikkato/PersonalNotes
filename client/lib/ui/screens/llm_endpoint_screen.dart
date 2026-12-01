@@ -29,6 +29,11 @@ class _LlmEndpointScreenState extends ConsumerState<LlmEndpointScreen> {
   String? _testMsg;
   bool _testOk = false;
   String? _urlErr;
+  // v1.7.8: модель выбирается из списка провайдера. Список появляется
+  // только после успешной «Проверить»; до неё «ОК» недоступен. Если у
+  // провайдера нет /models (пустой список) — остаётся ручной ввод.
+  List<String> _models = const [];
+  bool _checked = false;
   bool _draftDirty = false; // пользователь уже печатал — черновик не подтирать
   bool _restoring = false; // установка текста из черновика — не «правка»
   Timer? _draftTimer;
@@ -43,6 +48,10 @@ class _LlmEndpointScreenState extends ConsumerState<LlmEndpointScreen> {
     for (final c in [_url, _model, _key]) {
       c.addListener(_onEdit);
     }
+    // правка URL/ключа обнуляет результат проверки — список моделей и
+    // право на «ОК» принадлежат конкретной паре эндпоинт+ключ
+    _url.addListener(_invalidateCheck);
+    _key.addListener(_invalidateCheck);
     // v1.7.6: после блокировки стек гаснет на UnlockScreen и эта страница
     // создаётся заново — поднимаем несохранённый черновик, иначе форма
     // «пустая» именно в тот момент, когда пользователь к ней возвращается.
@@ -94,6 +103,15 @@ class _LlmEndpointScreenState extends ConsumerState<LlmEndpointScreen> {
     super.dispose();
   }
 
+  void _invalidateCheck() {
+    if (_checked || _models.isNotEmpty) {
+      setState(() {
+        _checked = false;
+        _models = const [];
+      });
+    }
+  }
+
   bool get _hasNewKey => _key.text.trim().isNotEmpty;
 
   Future<String> _effectiveKey() async {
@@ -107,20 +125,23 @@ class _LlmEndpointScreenState extends ConsumerState<LlmEndpointScreen> {
     return err == null && _model.text.trim().isNotEmpty;
   }
 
-  /// Ключ для теста: новый из поля или сохранённый (пустой = 401, так и скажем).
+  /// «Проверить»: GET /models → список в селектор; связь подтверждена —
+  /// «ОК» разблокируется. Провайдер без /models → ручной ввод модели.
   Future<void> _test() async {
-    if (!_validate()) {
-      if (_model.text.trim().isEmpty) {
-        setState(() => _testMsg = 'Укажите модель');
-      }
-      return;
-    }
+    final err = validateLlmBaseUrl(_url.text);
+    setState(() {
+      _urlErr = err;
+      _checked = false;
+      _models = const [];
+    });
+    if (err != null) return;
     setState(() {
       _testing = true;
       _testMsg = null;
     });
     String msg;
     bool ok;
+    List<String> models = const [];
     try {
       final key = await _effectiveKey();
       if (key.isEmpty) {
@@ -131,11 +152,26 @@ class _LlmEndpointScreenState extends ConsumerState<LlmEndpointScreen> {
         });
         return;
       }
-      ok = await LlmClient().testConnection(
-          baseUrl: _url.text.trim(),
-          apiKey: key,
-          model: _model.text.trim());
-      msg = ok ? 'Связь есть' : 'Не ответил';
+      final client = LlmClient();
+      try {
+        models = await client.listModels(
+            baseUrl: _url.text.trim(), apiKey: key);
+        ok = true;
+      } on LlmError {
+        // /models недоступен — проверяем связь минимальным чатом;
+        // его ошибка бросается наверх в общий обработчик
+        ok = await client.testConnection(
+            baseUrl: _url.text.trim(),
+            apiKey: key,
+            model: _model.text.trim().isEmpty
+                ? 'default'
+                : _model.text.trim());
+      }
+      msg = ok
+          ? (models.isEmpty
+              ? 'Связь есть (список моделей недоступен — введите модель)'
+              : 'Связь есть: моделей ${models.length}')
+          : 'Не ответил';
     } on LlmError catch (e) {
       ok = false;
       msg = switch (e.kind) {
@@ -155,10 +191,19 @@ class _LlmEndpointScreenState extends ConsumerState<LlmEndpointScreen> {
       _testing = false;
       _testOk = ok;
       _testMsg = msg;
+      _checked = ok;
+      _models = models;
+      if (ok && models.isNotEmpty) {
+        // выбранная ранее модель провайдера остаётся, иначе — первая
+        if (!models.contains(_model.text.trim())) {
+          _model.text = models.first;
+        }
+      }
     });
   }
 
   Future<void> _ok() async {
+    if (!_checked) return; // «ОК» активен только после успешной проверки
     if (!_validate()) {
       if (_model.text.trim().isEmpty && mounted) {
         setState(() => _testMsg = 'Укажите модель');
@@ -233,11 +278,34 @@ class _LlmEndpointScreenState extends ConsumerState<LlmEndpointScreen> {
                 errorText: _urlErr),
           ),
           const SizedBox(height: 10),
-          TextField(
-            key: const Key('llm-model'),
-            controller: _model,
-            decoration: const InputDecoration(labelText: 'Модель'),
-          ),
+          // v1.7.8: модель — селектор из /models провайдера (заполняется
+          // «Проверить»). Пока списка нет — обычный ввод: провайдер либо
+          // ещё не проверен, либо не отдаёт /models.
+          if (_models.isEmpty)
+            TextField(
+              key: const Key('llm-model'),
+              controller: _model,
+              decoration: InputDecoration(
+                labelText: 'Модель',
+                helperText:
+                    _checked ? null : 'нажмите «Проверить» — появится список',
+              ),
+            )
+          else
+            DropdownButtonFormField<String>(
+              key: const Key('llm-model'),
+              initialValue:
+                  _models.contains(_model.text) ? _model.text : null,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Модель'),
+              items: [
+                for (final m in _models)
+                  DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis)),
+              ],
+              onChanged: (v) {
+                if (v != null) _model.text = v;
+              },
+            ),
           const SizedBox(height: 10),
           TextField(
             key: const Key('llm-key'),
@@ -287,7 +355,7 @@ class _LlmEndpointScreenState extends ConsumerState<LlmEndpointScreen> {
               const SizedBox(width: 8),
               FilledButton(
                   key: const Key('llm-ok'),
-                  onPressed: _ok,
+                  onPressed: _checked ? _ok : null,
                   child: const Text('ОК')),
             ],
           ),

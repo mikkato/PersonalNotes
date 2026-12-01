@@ -11,6 +11,7 @@ import '../../db/dao.dart';
 import '../../state/providers.dart';
 import '../../sync/orchestrator.dart';
 import '../../util/note_format.dart';
+import '../widgets/rekey.dart';
 import '../widgets/tag_chips.dart';
 
 /// Brief dp/sp table (FROZEN): row 68dp min / gutter 16 / sticky header 32 /
@@ -200,6 +201,9 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
       ),
       body: Column(
         children: [
+          // v1.7.8: «не читается текущим ключом» → кнопка «Расшифровать»
+          // (исчезает сама, когда нечитаемых строк не остаётся)
+          const UndecryptableBanner(),
           if (offlineBanner != null) offlineBanner,
           Expanded(
             child: loading

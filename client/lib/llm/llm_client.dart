@@ -137,6 +137,44 @@ class LlmClient {
     }
   }
 
+  /// v1.7.8: список моделей провайдера (GET /models, OpenAI-формат
+  /// {data:[{id:…}]}). Пустой список — не ошибка: провайдер без /models,
+  /// UI позволит ввести модель вручную.
+  Future<List<String>> listModels(
+      {required String baseUrl, required String apiKey}) async {
+    final base = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    try {
+      final r = await _dio.get<dynamic>(
+        '$base/models',
+        options: Options(
+          headers: {'Authorization': 'Bearer $apiKey'},
+          receiveTimeout: const Duration(seconds: 15),
+          validateStatus: (s) => s != null && s < 400,
+        ),
+      );
+      dynamic data = r.data;
+      if (data is String) {
+        try {
+          data = jsonDecode(data);
+        } catch (_) {
+          return const [];
+        }
+      }
+      if (data is! Map) return const [];
+      final items = data['data'] ?? data['models'];
+      if (items is! List) return const [];
+      final ids = items
+          .map((e) => e is Map ? e['id'] ?? e['name'] : e)
+          .whereType<String>()
+          .where((s) => s.trim().isNotEmpty)
+          .toList()
+        ..sort();
+      return ids;
+    } on DioException catch (e) {
+      throw _mapDio(e);
+    }
+  }
+
   LlmError _mapDio(DioException e) {
     AppLog.i('llm', 'ошибка запроса: ${e.type.name}');
     if (e.type == DioExceptionType.connectionTimeout ||
