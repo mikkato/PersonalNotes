@@ -95,8 +95,10 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
   @override
   void dispose() {
     _localBannerTimer?.cancel();
-    // баннер живёт в мессенджере-родителе Shell — пережить нас он не должен
-    _shellMessenger?.removeCurrentMaterialBanner();
+    // баннер живёт в _scoped-мессенджере ВНУТРИ нашего subtree — он
+    // уничтожается вместе с ним (дочерние элементы разбираются раньше
+    // dispose родителя, поэтому трогать его отсюда нельзя: controller уже
+    // disposed). Самостоятельной очистки не требуется.
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
