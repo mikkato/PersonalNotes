@@ -1,19 +1,41 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 import '../../sync/counting_transport.dart' show formatBytes;
+import '../../update/update_service.dart';
+import '../../util/applog.dart';
 
-/// v1.6 «О программе»: сведения о приложении, ресурсах устройства,
-/// проверка обновления на GitHub (mikkato/PersonalNotes) с кнопкой
-/// «Проверить обновление» → «Обновить» (открывает страницу релиза).
+/// v1.6 «О программе»: сведения о приложении, ресурсах устройства.
+/// v1.8.1: обновление полностью в приложении — «Проверить обновление» →
+/// «Установить vX» (скачка APK с прогрессом) → системный диалог установки →
+/// «Перезапустить» (приложение поднимает себя новой версией). Браузер не
+/// используется.
 class AboutScreen extends StatefulWidget {
-  const AboutScreen({super.key, this.fetchLatest});
+  const AboutScreen({
+    super.key,
+    this.fetchLatest,
+    this.service,
+    this.downloadApk,
+    this.installer,
+  });
 
-  /// инъектируемый fetch последней версии (тесты); по умолчанию — GitHub API
-  final Future<({String tag, String url})?> Function()? fetchLatest;
+  /// инъектируемый fetch последней версии (тесты); по умолчанию — GitHub API.
+  /// apkUrl — прямой адрес .apk-ассета релиза ('' если ассета нет).
+  final Future<({String tag, String apkUrl})?> Function()? fetchLatest;
+
+  /// инъектируемый сервис (тесты) — скачивание APK
+  final UpdateService? service;
+
+  /// инъектируемая скачка (тесты): возвращает путь к APK
+  final Future<String> Function(UpdateInfo info,
+      void Function(double p) onProgress)? downloadApk;
+
+  /// инъектируемый запуск установщика (тесты)
+  final Future<void> Function(String apkPath)? installer;
 
   @override
   State<AboutScreen> createState() => _AboutScreenState();
@@ -22,7 +44,7 @@ class AboutScreen extends StatefulWidget {
 const kRepoReleasesLatest =
     'https://github.com/mikkato/PersonalNotes/releases/latest';
 
-Future<({String tag, String url})?> _githubLatest() async {
+Future<({String tag, String apkUrl})?> _githubLatest() async {
   final r = await http.get(
     Uri.parse('https://api.github.com/repos/mikkato/PersonalNotes/releases/latest'),
     headers: const {'Accept': 'application/vnd.github+json'},
@@ -30,9 +52,15 @@ Future<({String tag, String url})?> _githubLatest() async {
   if (r.statusCode != 200) return null;
   final j = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
   final tag = j['tag_name'] as String?;
-  final url = j['html_url'] as String? ?? kRepoReleasesLatest;
   if (tag == null) return null;
-  return (tag: tag, url: url);
+  var apk = '';
+  for (final a in (j['assets'] as List? ?? const [])) {
+    if ((a['name'] as String? ?? '').endsWith('.apk')) {
+      apk = a['browser_download_url'] as String? ?? '';
+      break;
+    }
+  }
+  return (tag: tag, apkUrl: apk);
 }
 
 /// «v1.5.0» -> (1,5,0, build=0). Не-числовые хвосты отбрасываются.
@@ -60,8 +88,14 @@ class _AboutScreenState extends State<AboutScreen> {
   Map<String, dynamic>? _info;
   String? _error;
   bool _checking = false;
-  // null = не проверяли; false = обновлений нет; String = url релиза
-  String? _updateUrl;
+  // v1.8.1: stages — null = обновлений нет; UpdateInfo = доступно (кнопка
+  // «Установить»); скачался apkPath (кнопка «Установить» уже ведёт в
+  // установщик); installed = ждём «Перезапустить».
+  UpdateInfo? _update;
+  String? _apkPath;
+  double? _progress; // 0..1, null = не качаем
+  bool _installing = false;
+  bool _installed = false;
   String? _checkNote;
 
   @override
@@ -106,14 +140,20 @@ class _AboutScreenState extends State<AboutScreen> {
               (l.a == c.a &&
                   (l.b > c.b || (l.b == c.b && l.c > c.c))));
       if (newer) {
+        // APK-ассет берём из того же ответа — второго запроса нет
         setState(() {
           _checking = false;
-          _updateUrl = r.url;
+          _update = r.apkUrl.isEmpty ? null : UpdateInfo(r.tag, r.apkUrl, 0);
+          _checkNote =
+              r.apkUrl.isEmpty ? 'на релизе нет APK-файла' : null;
+          _apkPath = null;
+          _installed = false;
+          _progress = null;
         });
       } else {
         setState(() {
           _checking = false;
-          _updateUrl = null;
+          _update = null;
           _checkNote = 'вы уже на последней версии';
         });
       }
@@ -127,15 +167,64 @@ class _AboutScreenState extends State<AboutScreen> {
     }
   }
 
-  Future<void> _open(String url) async {
+  /// «Установить»: скачать APK (прогресс) и открыть системный установщик.
+  /// После подтверждения установки система сама завершит процесс — кнопка
+  /// меняется на «Перезапустить», чтобы вернуться в уже новую версию.
+  Future<void> _install() async {
+    final info = _update;
+    if (info == null || _installing) return;
+    setState(() {
+      _installing = true;
+      _progress = 0;
+      _checkNote = null;
+    });
     try {
-      final ok = await _device
-          .invokeMethod<bool>('openUrl', {'url': url});
-      if (ok != true && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Не удалось открыть браузер')));
+      final Future<String> Function(UpdateInfo, void Function(double)) dl =
+          widget.downloadApk ??
+              (i, onProgress) async =>
+                  (await (widget.service ?? UpdateService())
+                          .download(i, onProgress: onProgress))
+                      .path;
+      final path = _apkPath ?? await dl(info, (p) {
+        if (mounted) setState(() => _progress = p);
+      });
+      if (!mounted) return;
+      setState(() {
+        _apkPath = path;
+        _progress = null;
+      });
+      await (widget.installer ??
+          (p) => UpdateService.install(File(p)))(path);
+      if (!mounted) return;
+      setState(() {
+        _installing = false;
+        _installed = true;
+        _checkNote =
+            'подтвердите установку в системном окне, затем нажмите «Перезапустить»';
+      });
+    } catch (e) {
+      AppLog.e('update', e);
+      if (!mounted) return;
+      setState(() {
+        _installing = false;
+        _progress = null;
+        final s = e.toString();
+        _checkNote = (s.contains('SocketException') || s.contains('Connection'))
+            ? 'нет связи с GitHub'
+            : 'сбой обновления — смотри Журнал';
+      });
+    }
+  }
+
+  Future<void> _restart() async {
+    try {
+      await _device.invokeMethod<bool>('restart');
+    } catch (e) {
+      AppLog.e('update', e);
+      if (mounted) {
+        setState(() => _checkNote = 'перезапусти приложение вручную');
       }
-    } catch (_) {}
+    }
   }
 
   @override
@@ -193,27 +282,55 @@ class _AboutScreenState extends State<AboutScreen> {
               'https://jin.mytolm.ru'),
           const SizedBox(height: 24),
           Center(
-            child: _updateUrl != null
+            child: _installed
                 ? FilledButton.icon(
-                    key: const Key('about-update-now'),
-                    icon: const Icon(Icons.system_update),
-                    label: const Text('Обновить'),
-                    onPressed: () => _open(_updateUrl!),
+                    key: const Key('about-restart'),
+                    icon: const Icon(Icons.restart_alt),
+                    label: const Text('Перезапустить'),
+                    onPressed: _restart,
                   )
-                : OutlinedButton.icon(
-                    key: const Key('about-check-update'),
-                    icon: _checking
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.refresh),
-                    label: Text(_checking
-                        ? 'Проверяю…'
-                        : 'Проверить обновление'),
-                    onPressed: _checking ? null : _checkUpdate,
-                  ),
+                : _update != null
+                    ? FilledButton.icon(
+                        key: const Key('about-update-now'),
+                        icon: _installing
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.system_update),
+                        label: Text(_installing
+                            ? (_progress != null && _progress! >= 0
+                                ? 'Скачиваю ${(_progress! * 100).round()}%'
+                                : 'Открываю установщик…')
+                            : 'Установить ${_update!.version}'),
+                        onPressed: _installing ? null : _install,
+                      )
+                    : OutlinedButton.icon(
+                        key: const Key('about-check-update'),
+                        icon: _checking
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.refresh),
+                        label: Text(_checking
+                            ? 'Проверяю…'
+                            : 'Проверить обновление'),
+                        onPressed: _checking ? null : _checkUpdate,
+                      ),
           ),
+          if (_installing && _progress != null && _progress! >= 0)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(2),
+                child: LinearProgressIndicator(
+                    value: _progress,
+                    key: const Key('about-update-progress'),
+                    minHeight: 3),
+              ),
+            ),
           if (_checkNote != null)
             Padding(
               padding: const EdgeInsets.only(top: 8),
@@ -222,14 +339,13 @@ class _AboutScreenState extends State<AboutScreen> {
                       key: const Key('about-check-note'),
                       style: const TextStyle(fontSize: 12))),
             ),
-          if (_updateUrl != null)
+          if (_update != null && !_installed)
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Center(
                 child: Text('Доступно новое обновление',
                     key: const Key('about-update-available'),
                     style: const TextStyle(
-                        color: Colors.green,
                         fontWeight: FontWeight.bold,
                         fontSize: 12)),
               ),
@@ -260,7 +376,12 @@ class _AboutScreenState extends State<AboutScreen> {
       );
 
   Widget _linkRow(String k, String label, String url) => InkWell(
-        onTap: () => _open(url),
+        onTap: () async {
+          // ссылки-ресурсы — по-прежнему через браузер (это не обновление)
+          try {
+            await _device.invokeMethod<bool>('openUrl', {'url': url});
+          } catch (_) {}
+        },
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: Row(children: [

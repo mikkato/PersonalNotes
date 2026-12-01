@@ -171,6 +171,30 @@ class MainActivity : FlutterFragmentActivity() {
                             result.success(false)
                         }
                     }
+                    // v1.8.1: перезапуск после установки обновления —
+                    // поднимаем launch-интент поверх себя и гасим процесс
+                        // (иначе старый процесс висит над только что
+                        // установленной версией).
+                    "restart" -> {
+                        val intent = packageManager
+                            .getLaunchIntentForPackage(packageName)
+                        if (intent == null) {
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                        val pi = PendingIntent.getActivity(this, 0, intent,
+                            PendingIntent.FLAG_IMMUTABLE or
+                                PendingIntent.FLAG_CANCEL_CURRENT)
+                        try {
+                            pi.send()
+                            result.success(true)
+                            Runtime.getRuntime().exit(0)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
                     // ---- v1.8.0 «Хранить локально»: папка экспорта (SAF) ----
                     "chooseFolder" -> {
                         // ACTION_OPEN_DOCUMENT_TREE даёт persistable-грант:
