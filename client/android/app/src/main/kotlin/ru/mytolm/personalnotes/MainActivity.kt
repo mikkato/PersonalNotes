@@ -50,10 +50,10 @@ class MainActivity : FlutterFragmentActivity() {
             it.uri.toString() == uri && it.isWritePermission
         }
         val name = try {
-            val tree = androidx.documentfile.provider.TreeDocumentTree
-                .fromUri(Uri.parse(uri))
-            tree?.uri?.lastPathSegment
-                ?.substringAfterLast('%') ?: uri
+            // имя из tree-uri: …tree/primary%2FDocuments%2FNotes → «Documents/Notes»
+            java.net.URLDecoder.decode(
+                uri.substringAfterLast('/').replace("+", "%2B"), "UTF-8")
+                .substringAfterLast(':')
         } catch (_: Exception) {
             uri.substringAfterLast('/')
         }
@@ -208,7 +208,7 @@ class MainActivity : FlutterFragmentActivity() {
                             val out = docTree.createFile(
                                 "application/octet-stream", name)
                                 ?: throw Exception("createFile failed")
-                            contentResolver.openOutputStream(out)?.use { os ->
+                            contentResolver.openOutputStream(out.uri)?.use { os ->
                                 os.write(android.util.Base64.decode(
                                     b64, android.util.Base64.DEFAULT))
                             }
