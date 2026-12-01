@@ -108,6 +108,8 @@ void main() {
     await tester.tap(find.byKey(const Key('settings-enable-local-mode')));
     await settle(tester);
     expect(await dao.metaGet('local_only'), '1');
+    // рой: включение подтверждается видимой реакцией
+    expect(find.byKey(const Key('local-mode-enabled-snackbar')), findsOneWidget);
 
     // тумблер гаснет, вместо него — вход для выхода из режима
     await scrollTile(tester, const Key('settings-exit-local-mode'));

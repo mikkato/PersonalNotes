@@ -28,6 +28,13 @@ abstract final class AppTheme {
       useMaterial3: true,
       colorScheme: scheme,
       scaffoldBackgroundColor: _canvasLight,
+      // UI/UX Pro Max рой (v1.8.2): elevation-6 surfaceTint overlay сдвигал
+      // фон диалогов к #EBEDF3 и ронял «Отмена» (primary) до 3.89:1 — flat
+      // диалоги, как в AMOLED-схеме.
+      dialogTheme: const DialogThemeData(
+        elevation: 0,
+        surfaceTintColor: Colors.transparent,
+      ),
     );
   }
 
@@ -42,6 +49,10 @@ abstract final class AppTheme {
       // *containers* (#1E1E22/#26262B), not just the canvas.
       onSurfaceVariant: const Color(0xFF8A8A93),
       outlineVariant: const Color(0xFF2E2E34),
+      // UI/UX Pro Max рой (v1.8.2): seed-derived onPrimary #172E60 на
+      // primary #5B8DEF = 4.07:1 (<4.5 AA) — текст FilledButton в тёмной
+      // теме. #0B1C44 даёт 5.14:1.
+      onPrimary: const Color(0xFF0B1C44),
       surfaceContainerLow: const Color(0xFF1E1E22),
       surfaceContainerHigh: const Color(0xFF26262B),
     );
@@ -49,6 +60,11 @@ abstract final class AppTheme {
       useMaterial3: true,
       colorScheme: scheme,
       scaffoldBackgroundColor: _canvasDark,
+      // см. light(): flat-диалоги без tint (иначе «Отмена» 3.66:1)
+      dialogTheme: const DialogThemeData(
+        elevation: 0,
+        surfaceTintColor: Colors.transparent,
+      ),
     );
   }
 

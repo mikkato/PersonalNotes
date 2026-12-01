@@ -507,7 +507,7 @@ class SettingsScreen extends ConsumerWidget {
               key: const Key('settings-exit-local-mode'),
               title: const Text('Выйти из локального режима'),
               subtitle: const Text('вернуться к работе с сервером; заметки '
-                  'останутся на устройстве и уйдут на сервер после входа'),
+                  'останутся на устройстве и загрузятся на сервер после входа'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () async {
                 final yes = await showDialog<bool>(
@@ -516,10 +516,10 @@ class SettingsScreen extends ConsumerWidget {
                     key: const Key('settings-exit-local-dialog'),
                     title: const Text('Выйти из локального режима?'),
                     content: const Text(
-                        'Работа с сервером разблокируется: заметки '
-                        'останутся на устройстве, а после входа на сервер '
-                        'несинхронизированные изменения загружатся в облако. '
-                        'Приложение вернётся на стартовый экран настройки.'),
+                        'Синхронизация с сервером включится: заметки '
+                        'останутся на устройстве, а после входа все '
+                        'изменения загрузятся на сервер. Приложение откроет '
+                        'экран входа.'),
                     actions: [
                       TextButton(
                           key: const Key('settings-exit-local-cancel'),
@@ -527,8 +527,10 @@ class SettingsScreen extends ConsumerWidget {
                           child: const Text('Отмена')),
                       FilledButton(
                           key: const Key('settings-exit-local-confirm'),
+                          // рой: «Выйти» на этом экране уже занят выходом
+                          // из аккаунта — кнопка называет конкретное действие
                           onPressed: () => Navigator.pop(c, true),
-                          child: const Text('Выйти')),
+                          child: const Text('Выйти из режима')),
                     ],
                   ),
                 );
@@ -556,12 +558,26 @@ class SettingsScreen extends ConsumerWidget {
               value: false,
               onChanged: (v) async {
                 if (!v) return;
-                await ref.read(daoProvider).metaSet('local_only', '1');
-                AppLog.i('auth',
-                    'локальный режим включён из настроек — сеть отключена');
-                ref.invalidate(localOnlyProvider);
+                // рой: тумблер одноразовый (value:false) — без обратной связи
+                // включение выглядело бы тишиной, а ошибка — зависшей строкой
+                final messenger = ScaffoldMessenger.of(context);
+                try {
+                  await ref.read(daoProvider).metaSet('local_only', '1');
+                  AppLog.i('auth',
+                      'локальный режим включён из настроек — сеть отключена');
+                  ref.invalidate(localOnlyProvider);
+                  messenger.showSnackBar(const SnackBar(
+                      key: Key('local-mode-enabled-snackbar'),
+                      content: Text(
+                          'Локальный режим включён — синхронизация выключена')));
+                } catch (e) {
+                  AppLog.e('auth', e);
+                  messenger.showSnackBar(SnackBar(
+                      content: Text('Не удалось включить: ${userError(e)}')));
+                }
               },
             ),
+          const Divider(),
           ListTile(
             key: const Key('export-archive-entry'),
             title: const Text('Экспорт и архив'),

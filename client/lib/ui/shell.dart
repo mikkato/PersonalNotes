@@ -39,6 +39,12 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
   /// разблокирован, пока мы стояли на паузе».
   static const _device = MethodChannel('pn/device');
 
+  /// v1.8.2: мессенджер оболочки — баннер живёт в НЁМ, а не в корневом
+  /// мессенджере MaterialApp: при уходе с экрана (UnlockScreen/выход из
+  /// режима) вместе с ShellScreen исчезает и баннер (рой: висячий баннер
+  /// с мёртвой кнопкой поверх экрана разблокировки).
+  ScaffoldMessengerState? _shellMessenger;
+
   @override
   void initState() {
     super.initState();
@@ -51,14 +57,19 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
       if (await ref.read(daoProvider).metaGet('local_only') == '1' &&
           mounted) {
         setState(() => _localBanner = true);
-        ScaffoldMessenger.of(context).showMaterialBanner(MaterialBanner(
+        _shellBannerMessenger()?.showMaterialBanner(MaterialBanner(
           key: const Key('local-mode-banner'),
-          leading: const Icon(Icons.phone_android_outlined),
-          content: const Text('Локальный режим — заметки хранятся только на '
-              'этом устройстве, синхронизация с сервером выключена'),
+          leading: Icon(Icons.phone_android_outlined,
+              // рой: default iconTheme (black54) на подложке баннера =
+              // 2.30:1 в светлой теме; токен вторичного текста — 5:1+
+              color: Theme.of(context).colorScheme.onSurfaceVariant),
+          content: const Text('Локальный режим: заметки только на этом '
+              'устройстве'),
           actions: [
             TextButton(
-                onPressed: _dismissLocalBanner, child: const Text('Понятно')),
+                key: const Key('local-mode-banner-ok'),
+                onPressed: _dismissLocalBanner,
+                child: const Text('Понятно')),
           ],
         ));
         _localBannerTimer = Timer(const Duration(seconds: 5), () {
@@ -68,18 +79,24 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
     });
   }
 
+  /// v1.8.2: баннер показываем только когда build уже отработал и
+  /// мессенджер оболочки захвачен (первый post-frame — до первого build).
+  ScaffoldMessengerState? _shellBannerMessenger() => _shellMessenger;
+
   /// v1.8.2: снятие баннера локального режима (таймер или «Понятно»).
   void _dismissLocalBanner() {
     _localBannerTimer?.cancel();
     _localBannerTimer = null;
-    if (!mounted || !_localBanner) return;
-    setState(() => _localBanner = false);
-    ScaffoldMessenger.of(context).hideCurrentMaterialBanner();
+    if (!_localBanner) return;
+    if (mounted) setState(() => _localBanner = false);
+    _shellMessenger?.hideCurrentMaterialBanner();
   }
 
   @override
   void dispose() {
     _localBannerTimer?.cancel();
+    // баннер живёт в мессенджере-родителе Shell — пережить нас он не должен
+    _shellMessenger?.removeCurrentMaterialBanner();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -183,7 +200,7 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
     if (!wide) {
       // v1.2 ФИЧА 1: на телефоне раньше не было пути в Настройки (rail только
       // в широком ответвлении) — верхний AppBar с шестерёнкой ведёт туда.
-      return Scaffold(
+      return _scoped(Scaffold(
         appBar: AppBar(
           title: const Text('Заметки'),
           actions: [
@@ -225,9 +242,9 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
                 },
                 child: const Icon(Icons.edit_note))
             : null,
-      );
+      ));
     }
-    return Scaffold(
+    return _scoped(Scaffold(
       body: Row(
         children: [
           NavigationRail(
@@ -289,8 +306,19 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
           ),
         ],
       ),
-    );
+    ));
   }
+
+  /// v1.8.2 (рой): собственный ScaffoldMessenger под ShellScreen — баннер
+  /// локального режима живёт в subtree оболочки: не лезет оверлеем поверх
+  /// EditorScreen/UnlockScreen и гарантированно исчезает вместе с Shell.
+  Widget _scoped(Widget child) => ScaffoldMessenger(
+        key: const ValueKey('shell-messenger'),
+        child: Builder(builder: (c) {
+          _shellMessenger ??= ScaffoldMessenger.of(c);
+          return child;
+        }),
+      );
 
   Future<void> _createNote(bool wide) async {
     final id = await createEmptyNote(ref);
