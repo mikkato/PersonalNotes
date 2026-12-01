@@ -15,6 +15,7 @@ import '../../util/applog.dart';
 import '../user_error.dart';
 import '../widgets/update_tile.dart';
 import 'llm_endpoint_screen.dart';
+import 'login_screen.dart';
 import 'duplicates_screen.dart';
 import 'local_storage_screen.dart';
 import 'log_viewer_screen.dart';
@@ -485,9 +486,7 @@ class SettingsScreen extends ConsumerWidget {
                 builder: (_) => const LogViewerScreen())),
           ),
           const Divider(),
-          // v1.8.0: появляется только если при стартовой настройке выбран
-          // режим «Хранить локально». Снимается режим повторным входом без
-          // галочки (на экране входа).
+          // v1.8.0: появляется только если выбран режим «Хранить локально».
           if (ref.watch(localOnlyProvider).valueOrNull == true)
             ListTile(
               key: const Key('settings-local-storage'),
@@ -497,6 +496,71 @@ class SettingsScreen extends ConsumerWidget {
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.of(context).push(MaterialPageRoute(
                   builder: (_) => const LocalStorageScreen())),
+            ),
+          // v1.8.2: переключение режима прямо из настроек. Включение —
+          // обратимое (данные не трогаются), поэтому без подтверждения;
+          // выход — с подтверждением и возвратом на стартовый экран
+          // настройки (LoginScreen): локальные заметки остаются на месте,
+          // после входа на сервер dirty-строки уйдут в облако как обычно.
+          if (ref.watch(localOnlyProvider).valueOrNull == true)
+            ListTile(
+              key: const Key('settings-exit-local-mode'),
+              title: const Text('Выйти из локального режима'),
+              subtitle: const Text('вернуться к работе с сервером; заметки '
+                  'останутся на устройстве и уйдут на сервер после входа'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () async {
+                final yes = await showDialog<bool>(
+                  context: context,
+                  builder: (c) => AlertDialog(
+                    key: const Key('settings-exit-local-dialog'),
+                    title: const Text('Выйти из локального режима?'),
+                    content: const Text(
+                        'Работа с сервером разблокируется: заметки '
+                        'останутся на устройстве, а после входа на сервер '
+                        'несинхронизированные изменения загружатся в облако. '
+                        'Приложение вернётся на стартовый экран настройки.'),
+                    actions: [
+                      TextButton(
+                          key: const Key('settings-exit-local-cancel'),
+                          onPressed: () => Navigator.pop(c, false),
+                          child: const Text('Отмена')),
+                      FilledButton(
+                          key: const Key('settings-exit-local-confirm'),
+                          onPressed: () => Navigator.pop(c, true),
+                          child: const Text('Выйти')),
+                    ],
+                  ),
+                );
+                if (yes != true || !context.mounted) return;
+                await ref.read(daoProvider).metaDelete('local_only');
+                ref.invalidate(localOnlyProvider);
+                // ключ и токен не должны пережить смену режима —
+                // разблокировка/вход произойдут заново на стартовом экране
+                ref.read(mkSessionProvider).lockInMemory();
+                ref.read(accessTokenProvider.notifier).state = null;
+                AppLog.i('auth',
+                    'локальный режим выключен из настроек — возврат на экран настройки');
+                if (!context.mounted) return;
+                Navigator.of(context).pushAndRemoveUntil(
+                    MaterialPageRoute(builder: (_) => const LoginScreen()),
+                    (_) => false);
+              },
+            )
+          else
+            SwitchListTile(
+              key: const Key('settings-enable-local-mode'),
+              title: const Text('Хранить локально'),
+              subtitle: const Text('заметки не покидают устройство; '
+                  'синхронизация с сервером выключена'),
+              value: false,
+              onChanged: (v) async {
+                if (!v) return;
+                await ref.read(daoProvider).metaSet('local_only', '1');
+                AppLog.i('auth',
+                    'локальный режим включён из настроек — сеть отключена');
+                ref.invalidate(localOnlyProvider);
+              },
             ),
           ListTile(
             key: const Key('export-archive-entry'),

@@ -31,6 +31,9 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
     with WidgetsBindingObserver {
   int _rail = 0; // 0 notes, 1 trash, 2 tags, 3 folders, 4 settings
   String? _selectedId;
+  // v1.8.2: баннер «локальный режим» при запуске оболочки — 5 секунд
+  bool _localBanner = false;
+  Timer? _localBannerTimer;
 
   /// v1.4 «как Bitwarden»: native-канал «был ли телефон заблокирован и
   /// разблокирован, пока мы стояли на паузе».
@@ -40,14 +43,43 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       ref.read(notesProvider.notifier).refresh();
       ref.read(orchestratorProvider).syncNow();
+      // v1.8.2: напоминание, что работа с сервером выключена, — 5 с при
+      // каждом запуске оболочки (после разблокировки)
+      if (await ref.read(daoProvider).metaGet('local_only') == '1' &&
+          mounted) {
+        setState(() => _localBanner = true);
+        ScaffoldMessenger.of(context).showMaterialBanner(MaterialBanner(
+          key: const Key('local-mode-banner'),
+          leading: const Icon(Icons.phone_android_outlined),
+          content: const Text('Локальный режим — заметки хранятся только на '
+              'этом устройстве, синхронизация с сервером выключена'),
+          actions: [
+            TextButton(
+                onPressed: _dismissLocalBanner, child: const Text('Понятно')),
+          ],
+        ));
+        _localBannerTimer = Timer(const Duration(seconds: 5), () {
+          if (mounted) _dismissLocalBanner();
+        });
+      }
     });
+  }
+
+  /// v1.8.2: снятие баннера локального режима (таймер или «Понятно»).
+  void _dismissLocalBanner() {
+    _localBannerTimer?.cancel();
+    _localBannerTimer = null;
+    if (!mounted || !_localBanner) return;
+    setState(() => _localBanner = false);
+    ScaffoldMessenger.of(context).hideCurrentMaterialBanner();
   }
 
   @override
   void dispose() {
+    _localBannerTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
