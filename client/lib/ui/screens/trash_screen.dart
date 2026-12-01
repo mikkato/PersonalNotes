@@ -147,7 +147,18 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
     final all = ref.watch(notesProvider);
     final trashed = all.notes.where((n) => n.deleted).toList();
     return Scaffold(
-      appBar: AppBar(title: const Text('Корзина')),
+      appBar: AppBar(
+        title: const Text('Корзина'),
+        actions: [
+          if (trashed.isNotEmpty)
+            IconButton(
+              key: const Key('trash-empty'),
+              tooltip: 'Очистить список',
+              icon: const Icon(Icons.delete_sweep_outlined),
+              onPressed: () => _emptyList(context, ref),
+            ),
+        ],
+      ),
       body: trashed.isEmpty
           ? const EmptyStateWidget(
               keyValue: Key('trash-empty-state'),
@@ -168,11 +179,14 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       IconButton(
+                        tooltip: 'Восстановить заметку',
                         icon: const Icon(Icons.restore),
                         onPressed: () => restoreNote(ref, n),
                       ),
                       IconButton(
-                        icon: const Icon(Icons.delete_forever_outlined),
+                        // UI/UX Pro Max рой: действие обратимо (undo-снакбар
+                        // 5с) — delete_forever кодировал необратимость
+                        icon: const Icon(Icons.delete_outline),
                         tooltip: 'Убрать из списка',
                         onPressed: () async {
                           // v1.7: handles снимаем сейчас — SnackBarAction может
@@ -215,12 +229,10 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
                 );
               },
             ),
-      floatingActionButton: trashed.isEmpty
-          ? null
-          : TextButton(
-              key: const Key('trash-empty'),
-              onPressed: () => _emptyList(context, ref),
-              child: const Text('Очистить список')),
+      // UI/UX Pro Max рой: деструктивное «Очистить список» ушло из FAB-слота
+      // (там главная конструктивная кнопка) в AppBar — подтверждение и undo
+      // остались как были.
+      floatingActionButton: null,
     );
   }
 }

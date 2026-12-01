@@ -33,6 +33,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
     with SingleTickerProviderStateMixin {
   final _pw = TextEditingController();
   bool _busy = false;
+  bool _showPw = false;
   String? _error;
   late final AnimationController _shake;
   // UX-3: «Забыли пароль?» needs the stored server url (same source as
@@ -289,8 +290,13 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       },
       child: Scaffold(
         appBar: AppBar(title: const Text('Разблокировка')),
+        // UI/UX Pro Max рой I2: скролл переживает клавиатуру
         body: SafeArea(
-          child: Center(
+          child: LayoutBuilder(builder: (context, vp) => SingleChildScrollView(
+                reverse: true,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: vp.maxHeight),
+                  child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 420),
               child: Padding(
@@ -299,6 +305,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
                   opacity: _shake.view,
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
+                    mainAxisSize: MainAxisSize.min,
                     children: [
                       // Password field + button below remain the fallback.
                       if (canBio && !_busy) ...[
@@ -313,19 +320,33 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
                       TextField(
                         key: const Key('unlock-password'),
                         controller: _pw,
-                        obscureText: true,
+                        obscureText: !_showPw,
+                        // I1: toggle показа пароля (Argon2 ~10с на попытку —
+                        // опечатка вслепую стоит дорого)
+                        decoration: InputDecoration(
+                          labelText: 'Пароль',
+                          suffixIcon: IconButton(
+                            tooltip: _showPw ? 'Скрыть' : 'Показать',
+                            icon: Icon(_showPw
+                                ? Icons.visibility_off
+                                : Icons.visibility),
+                            onPressed: () =>
+                                setState(() => _showPw = !_showPw),
+                          ),
+                        ),
                         enabled: !_busy,
                         textInputAction: TextInputAction.done,
-                        decoration: const InputDecoration(labelText: 'Пароль'),
+                        autofillHints: const [AutofillHints.password],
                         onSubmitted: (_) => _unlock(),
                       ),
-                      if (_busy) ...[
-                        const SizedBox(height: 24),
-                        const CircularProgressIndicator(),
-                        const SizedBox(height: 12),
-                        const Text('Это займёт ~10 секунд…',
-                            key: Key('unlock-spinner-label')),
-                      ],
+                      // M6: стабильная раскладка — кнопка остаётся на месте,
+                      // спиннер внутри (не прыгающие block'и)
+                      if (_busy)
+                        const Padding(
+                          padding: EdgeInsets.only(top: 8),
+                          child: Text('Это займёт ~10 секунд…',
+                              key: Key('unlock-spinner-label')),
+                        ),
                       if (_error != null)
                         Padding(
                           padding: const EdgeInsets.only(top: 8),
@@ -333,13 +354,19 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
                               style: TextStyle(
                                   color: Theme.of(context).colorScheme.error)),
                         ),
+                      const SizedBox(height: 16),
+                      FilledButton(
+                        key: const Key('unlock-submit'),
+                        onPressed: _busy ? null : _unlock,
+                        child: _busy
+                            ? const SizedBox(
+                                height: 18,
+                                width: 18,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2))
+                            : const Text('Разблокировать'),
+                      ),
                       if (!_busy) ...[
-                        const SizedBox(height: 16),
-                        FilledButton(
-                          key: const Key('unlock-submit'),
-                          onPressed: _unlock,
-                          child: const Text('Разблокировать'),
-                        ),
                         // UX-3: no dead-end — recovery entry from the unlock
                         // gate too (same wizard as login_screen).
                         TextButton(
@@ -361,6 +388,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
               ),
             ),
           ),
+                ))),
         ),
       ),
     );

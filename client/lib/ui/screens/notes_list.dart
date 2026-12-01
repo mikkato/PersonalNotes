@@ -9,6 +9,7 @@ import 'package:pncore/pncore.dart' as core;
 
 import '../../db/dao.dart';
 import '../../state/providers.dart';
+import '../../strings.dart';
 import '../../sync/orchestrator.dart';
 import '../../util/note_format.dart';
 import '../widgets/rekey.dart';
@@ -36,12 +37,14 @@ class NotesListScreen extends ConsumerStatefulWidget {
 class _NotesListScreenState extends ConsumerState<NotesListScreen> {
   final _searchCtl = TextEditingController();
   Timer? _undoGuard; // страховка исчезновения undo-банера (2 с)
+  Timer? _searchDebounce; // I7: FTS не на каждое нажатие клавиши
   int _undoGen = 0;
   bool _refreshing = false;
 
   @override
   void dispose() {
     _undoGuard?.cancel();
+    _searchDebounce?.cancel();
     _searchCtl.dispose();
     super.dispose();
   }
@@ -147,12 +150,35 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
           child: TextField(
             key: const Key('search-field'),
             controller: _searchCtl,
-            decoration: const InputDecoration(
+            textInputAction: TextInputAction.search,
+            keyboardType: TextInputType.text,
+            // UI/UX Pro Max рой: 300мс дебаунс + кнопка очистки
+            onChanged: (q) {
+              _searchDebounce?.cancel();
+              setState(() {}); // refresh clear-button visibility
+              _searchDebounce =
+                  Timer(const Duration(milliseconds: 300), () {
+                if (mounted) notifier.setQuery(q);
+              });
+            },
+            decoration: InputDecoration(
               hintText: 'Поиск…',
-              prefixIcon: Icon(Icons.search),
+              prefixIcon: const Icon(Icons.search),
+              suffixIcon: _searchCtl.text.isEmpty
+                  ? null
+                  : IconButton(
+                      key: const Key('search-clear'),
+                      tooltip: 'Очистить',
+                      icon: const Icon(Icons.close, size: 18),
+                      onPressed: () {
+                        _searchDebounce?.cancel();
+                        _searchCtl.clear();
+                        setState(() {});
+                        notifier.setQuery('');
+                      },
+                    ),
               isDense: true,
             ),
-            onChanged: notifier.setQuery,
           ),
         ),
         actions: [
@@ -171,8 +197,16 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
             ],
           ),
           PopupMenuButton<String>(
-            icon: const Icon(Icons.folder_outlined),
-            tooltip: 'Папка',
+            // I6: активный фильтр виден (первичный цвет + имя в tooltip)
+            icon: Icon(Icons.folder_outlined,
+                color: notifier.folderFilter != null
+                    ? Theme.of(context).colorScheme.primary
+                    : null),
+            tooltip: notifier.folderFilter == null
+                ? 'Папка'
+                : (notifier.folderFilter!.isEmpty
+                    ? 'Фильтр: без папки'
+                    : 'Фильтр: папка'),
             onSelected: (v) => notifier.setFolderFilter(v == '__all__' ? null : (v.isEmpty ? '' : v)),
             itemBuilder: (_) => [
               const PopupMenuItem(value: '__all__', child: Text('Все папки')),
@@ -182,8 +216,14 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
             ],
           ),
           IconButton(
-            icon: const Icon(Icons.label_outline),
-            tooltip: 'Теги',
+            icon: Icon(Icons.label_outline,
+                color: notifier.tagFilter.isNotEmpty
+                    ? Theme.of(context).colorScheme.primary
+                    : null),
+            tooltip: notifier.tagFilter.isEmpty
+                ? 'Теги'
+                : 'Фильтр: ${notifier.tagFilter.length} '
+                    '${pluralRu(notifier.tagFilter.length, "тег", "тега", "тегов")}',
             onPressed: () async {
               final picked = await showModalBottomSheet<Set<String>>(
                 context: context,
@@ -227,7 +267,7 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
                       keyValue: const Key('notes-empty'),
                       icon: Icons.note_add_outlined,
                       title: 'Заметок пока нет',
-                      subtitle: 'Нажмите ✎, чтобы создать первую'))
+                      subtitle: 'Создайте первую заметку кнопкой внизу справа'))
               // SlidableAutoCloseBehavior: one open swipe at a time (FROZEN §2.2)
               // v1.6.1: «потянуть вниз» = синхронизация с сервером + локальной БД
               : SlidableAutoCloseBehavior(
@@ -532,8 +572,11 @@ class NoteRowTile extends StatelessWidget {
                         ],
                         if (note.dirty) ...[
                           const SizedBox(width: 4),
-                          Icon(Icons.sync,
-                              size: 14, color: cs.onSurfaceVariant),
+                          Tooltip(
+                            message: 'не синхронизировано',
+                            child: Icon(Icons.sync,
+                                size: 14, color: cs.onSurfaceVariant),
+                          ),
                         ],
                       ],
                     ),

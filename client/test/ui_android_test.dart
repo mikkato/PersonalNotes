@@ -266,7 +266,8 @@ void main() {
     await pumpList(tester); // no notes seeded
     expect(find.byKey(Key('notes-empty')), findsOneWidget);
     expect(find.text('Заметок пока нет'), findsOneWidget);
-    expect(find.text('Нажмите ✎, чтобы создать первую'), findsOneWidget);
+    expect(find.text('Создайте первую заметку кнопкой внизу справа'),
+        findsOneWidget);
   });
 
   testWidgets('empty search shows «Ничего не найдено» + reset filters',

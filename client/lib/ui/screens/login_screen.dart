@@ -28,6 +28,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   // v1.8.0: «Хранить локально» — аккаунт нужен (MK = ключ от пароля), но
   // синхронизация выключается: заметки не покидают устройство.
   bool _localOnly = false;
+  bool _showPw = false;
 
   @override
   void dispose() {
@@ -139,30 +140,57 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('PersonalNotes')),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420),
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
+      // UI/UX Pro Max рой I2: форма должна переживать клавиатуру — скролл
+      // с сохранением центрирования (reverse + minHeight через LayoutBuilder)
+      body: SafeArea(
+        child: LayoutBuilder(builder: (context, vp) => SingleChildScrollView(
+              reverse: true,
+              child: ConstrainedBox(
+                constraints:
+                    BoxConstraints(minHeight: vp.maxHeight),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 420),
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
                 TextField(
                   controller: _server,
                   decoration: const InputDecoration(labelText: 'Сервер (https://…)'),
                   keyboardType: TextInputType.url,
+                  textInputAction: TextInputAction.next,
+                  textCapitalization: TextCapitalization.none,
+                  autofillHints: const [AutofillHints.url],
                 ),
                 const SizedBox(height: 12),
                 TextField(
                   controller: _email,
                   decoration: const InputDecoration(labelText: 'Email'),
                   keyboardType: TextInputType.emailAddress,
+                  textInputAction: TextInputAction.next,
+                  textCapitalization: TextCapitalization.none,
+                  autofillHints: const [AutofillHints.username],
                 ),
                 const SizedBox(height: 12),
                 TextField(
                   controller: _pw,
-                  obscureText: true,
-                  decoration: const InputDecoration(labelText: 'Пароль'),
+                  obscureText: !_showPw,
+                  // UI/UX Pro Max рой I1: toggle показа пароля (как на
+                  // экране LLM) + автофилл менеджеров паролей
+                  autofillHints: const [AutofillHints.password],
+                  decoration: InputDecoration(
+                    labelText: 'Пароль',
+                    suffixIcon: IconButton(
+                      tooltip: _showPw ? 'Скрыть' : 'Показать',
+                      icon: Icon(_showPw
+                          ? Icons.visibility_off
+                          : Icons.visibility),
+                      onPressed: () => setState(() => _showPw = !_showPw),
+                    ),
+                  ),
                   onSubmitted: (_) => _submit(),
                 ),
                 if (_error != null)
@@ -202,10 +230,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       MaterialPageRoute(builder: (_) => _recoverScreen())),
                   child: const Text('Забыли пароль?'),
                 ),
-              ],
-            ),
-          ),
-        ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+        )),
       ),
     );
   }

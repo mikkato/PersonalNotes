@@ -121,10 +121,15 @@ class _SyncStatusBarState extends ConsumerState<SyncStatusBar>
         const SyncStatus();
     // airplane mode перекрашивает сферу немедленно, даже между пингами
     final server = _lastWasNone ? _Server.gray : _server;
+    // UI/UX Pro Max рой (v1.8.1): raw Colors.green/grey failed 3:1 non-text
+    // on the light canvas (2.6–2.8:1). Semantic pairs per brightness; the
+    // phase text next to the dot remains the non-color cue.
+    final darkScheme = Theme.of(context).brightness == Brightness.dark;
     final color = switch (server) {
-      _Server.green => Colors.green,
-      _Server.red => Colors.red,
-      _Server.gray => Colors.grey,
+      _Server.green =>
+        darkScheme ? const Color(0xFF4CAF50) : const Color(0xFF2E7D32),
+      _Server.red => cs.error,
+      _Server.gray => cs.onSurfaceVariant,
     };
     final tip = switch (server) {
       _Server.green => 'сервер доступен',
@@ -148,25 +153,30 @@ class _SyncStatusBarState extends ConsumerState<SyncStatusBar>
         top: false,
         child: InkWell(
           onTap: _probe,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
-            child: Row(
-              children: [
-                Tooltip(
-                  message: tip,
-                  child: Icon(Icons.circle, size: 12, color: color),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '$notes ${_plural(notes)} · ${formatBytes(bytes)} · $phase',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        fontSize: 12, color: cs.onSurfaceVariant),
+          child: SizedBox(
+            // UI/UX Pro Max рой: 44dp hit area (visual density unchanged —
+            // text centers inside), 8dp grid instead of 7.
+            height: 44,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                children: [
+                  Tooltip(
+                    message: tip,
+                    child: Icon(Icons.circle, size: 12, color: color),
                   ),
-                ),
-              ],
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '$notes ${_plural(notes)} · ${formatBytes(bytes)} · $phase',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 12, color: cs.onSurfaceVariant),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

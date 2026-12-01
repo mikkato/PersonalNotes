@@ -20,7 +20,7 @@ abstract final class AppTheme {
       error: const Color(0xFFC93B3B),
       onSurface: const Color(0xFF1C1C1E),
       onSurfaceVariant: const Color(0xFF6E6E73),
-      outlineVariant: const Color(0xFFE2E2DF),
+      outlineVariant: const Color(0xFFC9C9C6),
       surfaceContainerLow: const Color(0xFFFFFFFF),
       surfaceContainerHigh: const Color(0xFFFFFFFF),
     );
@@ -38,8 +38,9 @@ abstract final class AppTheme {
       primary: const Color(0xFF5B8DEF),
       error: const Color(0xFFE06C6C),
       onSurface: const Color(0xFFE6E6E9), // text cap — never #FFFFFF
-      // MINOR (UX-8): lifted so secondary text clears 4.5:1 on #17171A.
-      onSurfaceVariant: const Color(0xFF808089),
+      // UI/UX Pro Max рой (v1.8.1): secondary text must clear 4.5:1 on the
+      // *containers* (#1E1E22/#26262B), not just the canvas.
+      onSurfaceVariant: const Color(0xFF8A8A93),
       outlineVariant: const Color(0xFF2E2E34),
       surfaceContainerLow: const Color(0xFF1E1E22),
       surfaceContainerHigh: const Color(0xFF26262B),
@@ -56,7 +57,9 @@ abstract final class AppTheme {
   static ThemeData amoled() {
     final scheme = dark().colorScheme.copyWith(
       onSurface: const Color(0xFFDEDEE2),
-      onSurfaceVariant: const Color(0xFF6B6B73),
+      // UI/UX Pro Max рой: #6B6B73 was 3.4–4.0:1 on #0C0C0E/#161619 —
+      // below AA for 12sp meta text everywhere. #8A8A93 ≥5:1 on both.
+      onSurfaceVariant: const Color(0xFF8A8A93),
       outlineVariant: const Color(0xFF212126),
       surfaceContainerLow: const Color(0xFF0C0C0E),
       surfaceContainerHigh: const Color(0xFF161619),

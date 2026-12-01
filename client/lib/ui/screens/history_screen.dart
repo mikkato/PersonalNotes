@@ -95,6 +95,7 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
                       title: Text('Версия ${rev['version']} — ${rev['createdAt']}'),
                       subtitle: lines.isEmpty ? null : Text(lines),
                       trailing: IconButton(
+                        tooltip: 'Откатить к этой версии',
                         icon: const Icon(Icons.undo),
                         onPressed: () => _revert(rev['version'] as int),
                       ),

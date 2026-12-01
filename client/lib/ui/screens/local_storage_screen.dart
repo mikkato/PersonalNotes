@@ -75,12 +75,16 @@ class _LocalStorageScreenState extends ConsumerState<LocalStorageScreen> {
   Future<void> _forget() async {
     final uri = _folderUri;
     if (uri == null || _busy) return;
+    // M1: busy-гейт выставляется (как в _choose) — двойной тап исключён
+    setState(() => _busy = true);
     try {
       await ref.read(localStorageProvider).forgetFolder(uri);
       await ref.read(daoProvider).metaDelete('export_folder');
     } catch (e) {
       AppLog.e('storage', e);
       if (mounted) setState(() => _error = 'Не удалось отозвать право');
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
     await _load();
   }
@@ -126,10 +130,12 @@ class _LocalStorageScreenState extends ConsumerState<LocalStorageScreen> {
                 children: [
                   IconButton(
                       key: const Key('local-folder-change'),
+                      tooltip: 'Сменить папку',
                       icon: const Icon(Icons.drive_folder_upload_outlined),
                       onPressed: _busy ? null : _choose),
                   IconButton(
                       key: const Key('local-folder-forget'),
+                      tooltip: 'Отозвать доступ к папке',
                       icon: const Icon(Icons.link_off),
                       onPressed: _forget),
                 ],

@@ -127,6 +127,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
   void _markDirty() {
     if (_loading) return;
     _dirtyLocal = true;
+    saveHint.value = 'Не сохранено';
   }
 
   void _onChanged(String _) {
@@ -170,7 +171,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
       }
       return;
     }
-    if (mounted) await ref.read(notesProvider.notifier).refresh();
+    if (mounted) {
+      _hintSaved();
+      await ref.read(notesProvider.notifier).refresh();
+    }
   }
 
   @override
@@ -185,6 +189,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
 
   @override
   void dispose() {
+    saveHint.dispose();
+    _saveHintTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _ctl.removeListener(_markDirty);
     _debounce?.cancel();
@@ -225,7 +231,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
           title: Text(row != null && row.title.isNotEmpty
               // v1.7.7: markdown-разметку в заголовке не показываем
               ? plainPreview(row.title).trim()
-              : 'Без названия'),
+              : 'Без названия',
+              // M6: длинный заголовок не должен упираться в actions
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis),
           actions: [
             if (!_editing) ...[
               // v1.4 просмотр: карандаш включает правку, копирование — в буфер
@@ -371,6 +380,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
             _NoteStatusBar(
                 key: const Key('note-stats-bar'),
                 controller: _ctl,
+                saveHint: saveHint,
                 editable: _editing && !_preview),
             // brief §2.6 FROZEN: markdown toolbar rides above the IME via
             // AnimatedPadding(viewInsets.bottom), 48dp row of 40dp icons.
@@ -378,6 +388,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
             if (_editing && !_preview)
               _MarkdownToolbar(
                 onWrap: (mark) => _applyMark(mark),
+                onHeading: _heading,
+                onLink: _link,
                 onList: () => _insertPrefix('- '),
                 onCheck: () => _insertPrefix('- [ ] '),
                 onPaste: _pasteClipboard,
@@ -458,6 +470,48 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     _ctl.replaceSelection('\n$prefix');
     _onChanged('');
   }
+
+  /// UI/UX Pro Max рой I2: «Заголовок» — префикс строки, а не wrap-мусор
+  /// («#текст# » от старой механики). Вставляется в начало текущей строки.
+  void _heading() {
+    final line = _ctl.selection.baseIndex;
+    _ctl.replaceSelection(
+        '# ', CodeLineSelection.collapsed(index: line, offset: 0));
+    _onChanged('');
+  }
+
+  /// I2: «Ссылка» — [выделенное]() либо []() с кареткой между [].
+  void _link() {
+    final sel = _ctl.selection;
+    final text = _ctl.selectedText;
+    if (text.isNotEmpty) {
+      _ctl.replaceSelection('[$text]()');
+      if (sel.baseIndex == sel.extentIndex) {
+        _ctl.selection = CodeLineSelection.collapsed(
+            index: sel.baseIndex, offset: sel.baseOffset + text.length + 3);
+      }
+    } else {
+      _ctl.replaceSelection('[]()');
+      if (sel.baseIndex == sel.extentIndex) {
+        _ctl.selection = CodeLineSelection.collapsed(
+            index: sel.baseIndex, offset: sel.baseOffset + 3);
+      }
+    }
+    _onChanged('');
+  }
+
+  /// UI/UX Pro Max рой I3: видимый исход сохранения (иначе пользователь не
+  /// отличает буфер в дебаунсе от сохранённого).
+  final ValueNotifier<String?> saveHint = ValueNotifier<String?>(null);
+  Timer? _saveHintTimer;
+
+  void _hintSaved() {
+    _saveHintTimer?.cancel();
+    saveHint.value = 'Сохранено';
+    _saveHintTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (saveHint.value == 'Сохранено') saveHint.value = null;
+    });
+  }
 }
 
 /// v1.7.7: нижняя строка статуса заметки (просмотр и редактирование):
@@ -467,10 +521,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
 class _NoteStatusBar extends StatelessWidget {
   final CodeLineEditingController controller;
   final bool editable;
+  final ValueNotifier<String?>? saveHint;
   const _NoteStatusBar({
     super.key,
     required this.controller,
     required this.editable,
+    this.saveHint,
   });
 
   @override
@@ -497,14 +553,23 @@ class _NoteStatusBar extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                         color: cs.onSurfaceVariant)),
                 Expanded(
-                  child: Text(
-                    editable
-                        ? '${s.humanBytesShort} · ${s.lines} · ${s.chars}'
-                        : s.label,
-                    textAlign: TextAlign.end,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                  child: ValueListenableBuilder<String?>(
+                    valueListenable:
+                        saveHint ?? ValueNotifier<String?>(null),
+                    builder: (context, hint, _) => Text(
+                      // I3: исход сохранения; M7: единицы у чисел
+                      hint ??
+                          (editable
+                              ? '${s.humanBytesShort} · ${s.lines} '
+                                  '${pluralRu(s.lines, "строка", "строки", "строк")} · '
+                                  '${s.chars} симв.'
+                              : s.label),
+                      textAlign: TextAlign.end,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style:
+                          TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                    ),
                   ),
                 ),
               ],
@@ -528,11 +593,15 @@ class _NoteStatusBar extends StatelessWidget {
 /// AnimatedPadding on MediaQuery.viewInsets.bottom, 150ms, 48dp row.
 class _MarkdownToolbar extends StatelessWidget {
   final void Function(String mark) onWrap;
+  final VoidCallback onHeading;
+  final VoidCallback onLink;
   final VoidCallback onList;
   final VoidCallback onCheck;
   final VoidCallback? onPaste;
   const _MarkdownToolbar({
     required this.onWrap,
+    required this.onHeading,
+    required this.onLink,
     required this.onList,
     required this.onCheck,
     this.onPaste,
@@ -547,9 +616,11 @@ class _MarkdownToolbar extends StatelessWidget {
       color: cs.surfaceContainerHigh,
       child: Padding(
         // brief §2.7: custom bottom elements eat viewPadding too (nav bar)
+        // UI/UX Pro Max рой I1: Scaffold уже поднимает body над IME
+        // (resizeToAvoidBottomInset: true) — тулбар внутри body не должен
+        // съедать viewInsets ещё раз (двойной зазор/переполнение)
         padding: EdgeInsets.only(
-            bottom: MediaQuery.viewInsetsOf(context).bottom +
-                MediaQuery.viewPaddingOf(context).bottom),
+            bottom: MediaQuery.viewPaddingOf(context).bottom),
         child: SizedBox(
           height: 48,
           child: SingleChildScrollView(
@@ -559,9 +630,9 @@ class _MarkdownToolbar extends StatelessWidget {
               children: [
                 _btn(Icons.format_bold, 'Жирный', () => onWrap('**'), cs),
                 _btn(Icons.format_italic, 'Курсив', () => onWrap('*'), cs),
-                _btn(Icons.title, 'Заголовок', () => onWrap('# '), cs),
+                _btn(Icons.title, 'Заголовок', onHeading, cs),
                 _btn(Icons.code, 'Код', () => onWrap('`'), cs),
-                _btn(Icons.link, 'Ссылка', () => onWrap('[]()'), cs),
+                _btn(Icons.link, 'Ссылка', onLink, cs),
                 _btn(Icons.format_list_bulleted, 'Список', onList, cs),
                 _btn(Icons.checklist, 'Чек-лист', onCheck, cs),
                 if (onPaste != null)

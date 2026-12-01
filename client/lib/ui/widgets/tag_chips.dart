@@ -15,10 +15,15 @@ class TagChips extends StatelessWidget {
       runSpacing: 2,
       children: [
         for (final t in tags)
-          Chip(
-            label: Text(t, style: const TextStyle(fontSize: 11)),
-            visualDensity: VisualDensity.compact,
-            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          // UI/UX Pro Max рой: 12sp минимум; padding вне painted-части —
+          // хит-зона шире, визуальная плотность та же
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Chip(
+              label: Text(t, style: const TextStyle(fontSize: 12)),
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
           ),
       ],
     );

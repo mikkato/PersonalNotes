@@ -33,6 +33,14 @@ class _WipeDialogState extends State<_WipeDialog> {
   final _ctl = TextEditingController();
 
   @override
+  void initState() {
+    super.initState();
+    // UI/UX Pro Max рой C1: кнопка «Очистить» проверяла _ctl.text только в
+    // build — без слушателя ввода она не активировалась никогда.
+    _ctl.addListener(() => setState(() {}));
+  }
+
+  @override
   void dispose() {
     _ctl.dispose();
     super.dispose();
@@ -44,12 +52,18 @@ class _WipeDialogState extends State<_WipeDialog> {
       title: const Text('Очистить локальную базу?'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text('Все несохранённые изменения будут потеряны.'),
           const SizedBox(height: 12),
           TextField(
             key: const Key('wipe-confirm-field'),
             controller: _ctl,
+            onSubmitted: (_) {
+              if (_ctl.text.trim().toUpperCase() == 'ОЧИСТИТЬ') {
+                Navigator.pop(context, true);
+              }
+            },
             decoration: const InputDecoration(labelText: 'Введите ОЧИСТИТЬ'),
           ),
         ],
@@ -60,7 +74,7 @@ class _WipeDialogState extends State<_WipeDialog> {
             child: const Text('Отмена')),
         FilledButton(
             key: const Key('wipe-confirm'),
-            onPressed: _ctl.text.trim() == 'ОЧИСТИТЬ'
+            onPressed: _ctl.text.trim().toUpperCase() == 'ОЧИСТИТЬ'
                 ? () => Navigator.pop(context, true)
                 : null,
             child: const Text('Очистить')),
@@ -219,7 +233,8 @@ class _ConnectionTestTileState extends ConsumerState<ConnectionTestTile> {
 Future<String?> _migrateDialog(BuildContext context) {
   final urlCtl = TextEditingController();
   final pwCtl = TextEditingController();
-  String? err;
+  String? errUrl;
+  String? errPw;
   return showDialog<String>(
     context: context,
     builder: (c) => StatefulBuilder(
@@ -227,31 +242,28 @@ Future<String?> _migrateDialog(BuildContext context) {
         title: const Text('Переезд на другой сервер'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             TextField(
               key: const Key('migrate-url'),
               controller: urlCtl,
               keyboardType: TextInputType.url,
-              decoration: const InputDecoration(labelText: 'URL нового сервера'),
+              // UI/UX Pro Max рой I4: ошибка привязана к полю, а не висит
+              // снизу отвязанным текстом
+              decoration: InputDecoration(
+                  labelText: 'URL нового сервера', errorText: errUrl),
             ),
             const SizedBox(height: 8),
             TextField(
               key: const Key('migrate-password'),
               controller: pwCtl,
               obscureText: true,
-              decoration: const InputDecoration(labelText: 'Пароль'),
+              decoration:
+                  InputDecoration(labelText: 'Пароль', errorText: errPw),
             ),
             const SizedBox(height: 8),
             const Text('email остаётся: тот же пароль, тот же ключ',
                 style: TextStyle(fontSize: 12)),
-            if (err != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(err!,
-                    key: const Key('migrate-error'),
-                    style:
-                        TextStyle(color: Theme.of(c).colorScheme.error)),
-              ),
           ],
         ),
         actions: [
@@ -263,7 +275,17 @@ Future<String?> _migrateDialog(BuildContext context) {
                 final url = urlCtl.text.trim();
                 if (!url.startsWith('https://') &&
                     !url.startsWith('http://')) {
-                  setDlg(() => err = 'URL должен начинаться с https://');
+                  setDlg(() {
+                    errUrl = 'URL должен начинаться с https://';
+                    errPw = null;
+                  });
+                  return;
+                }
+                if (pwCtl.text.isEmpty) {
+                  setDlg(() {
+                    errUrl = null;
+                    errPw = 'Введите пароль';
+                  });
                   return;
                 }
                 Navigator.pop(c, url);
@@ -300,7 +322,11 @@ class SettingsScreen extends ConsumerWidget {
               padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
               child: Text('Тема', style: TextStyle(fontWeight: FontWeight.bold))),
           // v1.4: тема — только пиктограммы (текст убран по ТЗ волны)
-          SegmentedButton<String>(
+          Padding(
+            // UI/UX Pro Max рой M10: сегменты были на другой оси, чем
+            // заголовок с отступом 16
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: SegmentedButton<String>(
             key: const Key('theme-selector'),
             segments: const [
               ButtonSegment(
@@ -323,6 +349,7 @@ class SettingsScreen extends ConsumerWidget {
             selected: {s.theme},
             onSelectionChanged: (sel) =>
                 notifier.set(s.copyWith(theme: sel.first)),
+            ),
           ),
           // v1.4: размер шрифта — слайдер с шагом 25%: 75 / 100 / 125 / 150
           ListTile(
@@ -338,7 +365,7 @@ class SettingsScreen extends ConsumerWidget {
             ),
           ),
           ListTile(
-            title: const Text('Длина строки'),
+            title: Text('Длина строки — ${s.lineLength} симв.'),
             subtitle: Slider(
                 min: 40,
                 max: 160,
@@ -368,7 +395,12 @@ class SettingsScreen extends ConsumerWidget {
               final name = await showDialog<String>(
                 context: context,
                 builder: (c) => AlertDialog(
-                  content: TextField(controller: ctl, autofocus: true),
+                  content: TextField(
+                      controller: ctl,
+                      autofocus: true,
+                      // UI/UX Pro Max рой I3: поле было без подписи
+                      decoration:
+                          const InputDecoration(labelText: 'Имя устройства')),
                   actions: [
                     TextButton(
                         onPressed: () => Navigator.pop(c),
@@ -416,14 +448,24 @@ class SettingsScreen extends ConsumerWidget {
           const Divider(),
           ListTile(
             title: const Text('Синхронизация'),
-            subtitle: Text('фаза: ${sync.phase}, курсор: ${sync.cursor}, '
-                'dirty: ${sync.dirtyCount}'
-                '${sync.conflictedCount > 0 ? ', конфликтов: ${sync.conflictedCount}' : ''}'
+            // UI/UX Pro Max рой M4: без жаргона (курсор/dirty/фаза-enum) —
+            // человекочитаемое состояние + счётчики отдельной строкой
+            subtitle: Text(
+                'Состояние: ${switch (sync.phase) {
+                  'syncing' => 'синхронизация…',
+                  'offline' => 'офлайн',
+                  'local' => 'локальный режим — без сервера',
+                  'error' => 'ошибка синхронизации',
+                  'no-session' => 'нет сессии',
+                  _ => sync.dirtyCount > 0
+                      ? 'ждёт отправки: ${sync.dirtyCount}'
+                      : 'синхронизировано',
+                }}'
+                '${sync.conflictedCount > 0 ? ' · конфликтов: ${sync.conflictedCount}' : ''}'
                 // MAJOR (UX-1): orchestrator stores raw stringified errors —
                 // map to friendly RU before showing.
-                '${sync.error != null ? ', ошибка: ${userError(sync.error!)}' : ''}'
-                // v1.2 ФИЧА 4: байты последнего цикла + накопитель сессии.
-                ' · передано: ↑${formatBytes(sync.bytesUp)} ↓${formatBytes(sync.bytesDown)}'
+                '${sync.error != null ? ' · ошибка: ${userError(sync.error!)}' : ''}\n'
+                'Передано: ↑${formatBytes(sync.bytesUp)} ↓${formatBytes(sync.bytesDown)}'
                 ' (сессия ↑${formatBytes(CountingTransport.totalUp)}'
                 ' ↓${formatBytes(CountingTransport.totalDown)})'),
             trailing: TextButton(
@@ -586,6 +628,29 @@ class SettingsScreen extends ConsumerWidget {
             title: const Text('Выход'),
             textColor: Theme.of(context).colorScheme.error,
             onTap: () async {
+              // UI/UX Pro Max рой C2: деструктивное действие (удаление MK,
+              // токенов, биометрической копии и ключа LLM) теперь с
+              // подтверждением — случайный тап больше не выбрасывает в логин.
+              final yes = await showDialog<bool>(
+                context: context,
+                builder: (c) => AlertDialog(
+                  key: const Key('logout-dialog'),
+                  title: const Text('Выйти?'),
+                  content: const Text(
+                      'Локальные ключи и сессии будут удалены. '
+                      'Для входа снова понадобится пароль.'),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(c, false),
+                        child: const Text('Отмена')),
+                    FilledButton(
+                        key: const Key('logout-confirm'),
+                        onPressed: () => Navigator.pop(c, true),
+                        child: const Text('Выйти')),
+                  ],
+                ),
+              );
+              if (yes != true || !context.mounted) return;
               // SECURITY MAJOR: clear() left mk_unlock, pn.refresh,
               // pn.access and the biometric_unlock flag alive → biometric
               // unlock still granted full access after «logout». clearAll()

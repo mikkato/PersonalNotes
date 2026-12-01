@@ -181,7 +181,9 @@ void main() {
     expect(find.byKey(const Key('sync-status-bar')), findsOneWidget);
     expect(find.textContaining('1 заметка'), findsOneWidget);
     final icon = tester.widget<Icon>(find.byIcon(Icons.circle));
-    expect(icon.color, Colors.green);
+    // v1.8.1 (UI/UX рой C2): семантический зелёный по brightnes (light —
+    // #2E7D32, проходит 3:1 на белом canvas)
+    expect(icon.color, const Color(0xFF2E7D32));
   });
 
   testWidgets('status bar: red sphere when server unreachable',
@@ -190,7 +192,9 @@ void main() {
         SyncStatusBar(ping: _pingDown, connectivity: _wifi));
     await settle(tester);
     final icon = tester.widget<Icon>(find.byIcon(Icons.circle));
-    expect(icon.color, Colors.red);
+    // v1.8.1: red — это cs.error темы (light #C93B3B)
+    final cctx = tester.element(find.byIcon(Icons.circle));
+    expect(icon.color, Theme.of(cctx).colorScheme.error);
   });
 
   testWidgets('status bar: gray sphere in airplane mode', (tester) async {
@@ -199,7 +203,9 @@ void main() {
         connectivity: () async => const [ConnectivityResult.none]));
     await settle(tester);
     final icon = tester.widget<Icon>(find.byIcon(Icons.circle));
-    expect(icon.color, Colors.grey);
+    // v1.8.1: gray — cs.onSurfaceVariant
+    final cctx = tester.element(find.byIcon(Icons.circle));
+    expect(icon.color, Theme.of(cctx).colorScheme.onSurfaceVariant);
   });
 
   testWidgets('undo snackbar in list lasts 2s and then vanishes', (tester) async {

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../db/dao.dart';
 import '../../state/providers.dart';
+import '../../strings.dart';
 
 /// Folder CRUD + counters (design §6).
 class FoldersScreen extends ConsumerStatefulWidget {
@@ -80,6 +81,7 @@ class _FoldersScreenState extends ConsumerState<FoldersScreen> {
         actions: [
           IconButton(
               key: const Key('folder-add'),
+              tooltip: 'Создать папку',
               icon: const Icon(Icons.create_new_folder_outlined),
               onPressed: _create),
         ],
@@ -92,8 +94,10 @@ class _FoldersScreenState extends ConsumerState<FoldersScreen> {
               key: Key('folder-${f.id}'),
               leading: const Icon(Icons.folder_outlined),
               title: Text(f.title),
-              subtitle: Text('${_noteCount(f.id)} заметок'),
+              subtitle: Text('${_noteCount(f.id)} '
+                  '${pluralRu(_noteCount(f.id), "заметка", "заметки", "заметок")}'),
               trailing: IconButton(
+                tooltip: 'Переименовать',
                 icon: const Icon(Icons.edit_outlined),
                 onPressed: () async {
                   final name = await _prompt(context, 'Переименовать',

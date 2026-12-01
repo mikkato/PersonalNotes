@@ -236,8 +236,9 @@ class _AboutScreenState extends State<AboutScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const Center(
-              child: Icon(Icons.edit_note, size: 64, color: Colors.blue)),
+          Center(
+              child: Icon(Icons.edit_note,
+                  size: 64, color: Theme.of(context).colorScheme.primary)),
           const SizedBox(height: 8),
           Center(
             child: Text('Заметки (PersonalNotes)',
@@ -259,7 +260,7 @@ class _AboutScreenState extends State<AboutScreen> {
               style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           if (_error != null && info == null)
-            Text(_error!, style: const TextStyle(color: Colors.red))
+            Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error))
           else if (info == null)
             const LinearProgressIndicator()
           else ...[
@@ -354,7 +355,7 @@ class _AboutScreenState extends State<AboutScreen> {
           Center(
             child: Text('© 2026 М. Е. Толмачёв',
                 style: TextStyle(
-                    fontSize: 12, color: Theme.of(context).hintColor)),
+                    fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant)),
           ),
         ],
       ),
@@ -362,6 +363,8 @@ class _AboutScreenState extends State<AboutScreen> {
   }
 
   Widget _row(String k, String v) => Padding(
+        // UI/UX Pro Max рой: подписи строк — токен onSurfaceVariant
+        // (Colors.grey давал 2.5:1 в светлой теме)
         padding: const EdgeInsets.symmetric(vertical: 4),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -369,7 +372,8 @@ class _AboutScreenState extends State<AboutScreen> {
             SizedBox(
                 width: 150,
                 child: Text(k,
-                    style: const TextStyle(color: Colors.grey))),
+                    style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant))),
             Expanded(child: Text(v)),
           ],
         ),
@@ -383,16 +387,23 @@ class _AboutScreenState extends State<AboutScreen> {
           } catch (_) {}
         },
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6),
+          // UI/UX Pro Max рой: хит-зона 44dp + семантические токены
+          // (Colors.grey/blue проваливали WCAG в светлой теме)
+          padding: const EdgeInsets.symmetric(vertical: 10),
           child: Row(children: [
             SizedBox(
                 width: 150,
-                child:
-                    Text(k, style: const TextStyle(color: Colors.grey))),
+                child: Text(k,
+                    style: TextStyle(
+                        color: Theme.of(context)
+                            .colorScheme
+                            .onSurfaceVariant))),
             Expanded(
                 child: Text(label,
-                    style: const TextStyle(color: Colors.blue))),
-            const Icon(Icons.open_in_new, size: 14, color: Colors.grey),
+                    style:
+                        TextStyle(color: Theme.of(context).colorScheme.primary))),
+            Icon(Icons.open_in_new,
+                size: 14, color: Theme.of(context).colorScheme.onSurfaceVariant),
           ]),
         ),
       );

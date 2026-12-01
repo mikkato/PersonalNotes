@@ -238,17 +238,12 @@ class _SaveWhereDialog extends StatelessWidget {
         ],
       ),
       actions: [
+        // M2 (Material): второстепенные слева, primary — последней
         TextButton(
             key: const Key('export-save-share'),
             onPressed: () =>
                 Navigator.pop(context, const _SaveChoice.shareSheet()),
             child: const Text('Отправить…')),
-        if (folderUri != null && folderUri!.isNotEmpty)
-          FilledButton(
-              key: const Key('export-save-folder'),
-              onPressed: () =>
-                  Navigator.pop(context, _SaveChoice.toFolder(folderUri)),
-              child: const Text('Сохранить в папку')),
         TextButton(
             key: const Key('export-save-pick'),
             onPressed: () => Navigator.pop(
@@ -256,6 +251,12 @@ class _SaveWhereDialog extends StatelessWidget {
             child: Text(folderUri != null && folderUri!.isNotEmpty
                 ? 'Другая папка…'
                 : 'Выбрать папку…')),
+        if (folderUri != null && folderUri!.isNotEmpty)
+          FilledButton(
+              key: const Key('export-save-folder'),
+              onPressed: () =>
+                  Navigator.pop(context, _SaveChoice.toFolder(folderUri)),
+              child: const Text('Сохранить в папку')),
       ],
     );
   }

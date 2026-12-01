@@ -77,6 +77,7 @@ class _TagsScreenState extends ConsumerState<TagsScreen> {
         actions: [
           IconButton(
               key: const Key('tag-add'),
+              tooltip: 'Создать тег',
               icon: const Icon(Icons.add),
               onPressed: _create),
         ],
@@ -90,6 +91,7 @@ class _TagsScreenState extends ConsumerState<TagsScreen> {
               leading: const Icon(Icons.label_outline),
               title: Text(t.title),
               trailing: IconButton(
+                tooltip: 'Переименовать',
                 icon: const Icon(Icons.edit_outlined),
                 onPressed: () => _rename(t.id, t.title),
               ),

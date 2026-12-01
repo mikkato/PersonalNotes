@@ -198,6 +198,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('logout')));
     await tester.pumpAndSettle();
+    // v1.8.1 (UI/UX рой C2): logout подтверждается диалогом
+    await tester.tap(find.byKey(const Key('logout-confirm')));
+    await tester.pumpAndSettle();
     // storage wiped
     expect(mem.containsKey('pn.mkHex'), isFalse);
     expect(mem.containsKey('pn.access'), isFalse);
