@@ -55,7 +55,7 @@ class _LlmEndpointScreenState extends ConsumerState<LlmEndpointScreen> {
     // v1.7.6: после блокировки стек гаснет на UnlockScreen и эта страница
     // создаётся заново — поднимаем несохранённый черновик, иначе форма
     // «пустая» именно в тот момент, когда пользователь к ней возвращается.
-    unawaited(_restoreDraft());
+    unawaited(_restoreDraft().catchError((_) {}));
   }
 
   Future<void> _restoreDraft() async {
@@ -87,7 +87,7 @@ class _LlmEndpointScreenState extends ConsumerState<LlmEndpointScreen> {
           .saveDraft(baseUrl: _url.text, model: _model.text)
           .catchError((_) {}));
       // ключ — секрет: только secure storage, тем же дебаунсом
-      unawaited(store.saveDraftKey(_key.text.trim()));
+      unawaited(store.saveDraftKey(_key.text.trim()).catchError((_) {}));
     });
   }
 
@@ -104,6 +104,7 @@ class _LlmEndpointScreenState extends ConsumerState<LlmEndpointScreen> {
   }
 
   void _invalidateCheck() {
+    _checkGen++; // in-flight «Проверить» протухает вместе с результатом
     if (_checked || _models.isNotEmpty) {
       setState(() {
         _checked = false;
@@ -111,6 +112,11 @@ class _LlmEndpointScreenState extends ConsumerState<LlmEndpointScreen> {
       });
     }
   }
+
+  // v1.7.9: «поколение проверки» — правка URL/ключа во время in-flight
+  // теста обесценивает его результат (иначе _checked=true прилетает на уже
+  // другую пару эндпоинт+ключ поверх инвалидации).
+  int _checkGen = 0;
 
   bool get _hasNewKey => _key.text.trim().isNotEmpty;
 
@@ -135,6 +141,7 @@ class _LlmEndpointScreenState extends ConsumerState<LlmEndpointScreen> {
       _models = const [];
     });
     if (err != null) return;
+    final gen = _checkGen; // «поколение» этой проверки (см. _invalidateCheck)
     setState(() {
       _testing = true;
       _testMsg = null;
@@ -187,6 +194,11 @@ class _LlmEndpointScreenState extends ConsumerState<LlmEndpointScreen> {
       msg = 'Ошибка проверки';
     }
     if (!mounted) return;
+    if (gen != _checkGen) {
+      // URL/ключ правили пока шёл запрос — результат не применяем
+      setState(() => _testing = false);
+      return;
+    }
     setState(() {
       _testing = false;
       _testOk = ok;

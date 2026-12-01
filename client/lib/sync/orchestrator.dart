@@ -457,6 +457,24 @@ class SyncOrchestrator {
       final existing = await (db.select(db.items)
             ..where((t) => t.id.equals(r.id)))
           .getSingleOrNull();
+      // v1.7.9 (I1): существующий конверт не читается текущим MK — слепой
+      // перезапечат уничтожил бы единственный локальный шифртекст, а PUT
+      // увяз в 409-merge на нечитаемом base. Такую строку пропускаем
+      // (тот же гейт, что в saveNote): сначала «Расшифровать», потом импорт.
+      if (existing != null) {
+        try {
+          if (r.kind == 'note') {
+            core.unsealNote(r.id, mk, existing.bodyEnvelopeB64);
+          } else {
+            core.unsealTagFolder(r.id, mk, existing.bodyEnvelopeB64);
+          }
+        } catch (_) {
+          AppLog.i('sync',
+              'import пропускает ${r.id}: локальный конверт не читается текущим ключом');
+          skipped++;
+          continue;
+        }
+      }
       String env;
       Map meta;
       String text;

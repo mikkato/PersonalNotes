@@ -127,10 +127,16 @@ class DriftSyncStore {
   Future<void> persist(core.SyncClient c) async {
     await db.transaction(() async {
       if (!await _epochIntact()) return; // v1.7: см. commitPage
-      // tombstoned rows (B5): gone from the model — drop item + ghost + FTS
-      final dbIds = {for (final r in await db.select(db.items).get()) r.id};
-      for (final gone in dbIds.difference(c.items.keys.toSet())) {
-        await dao.deleteItem(gone);
+      // tombstoned rows (B5): gone from the model — drop item + ghost + FTS.
+      // v1.7.9 (C3): модель снята на hydrate в начале цикла — строки,
+      // созданные/изменённые ПОСЛЕ этого (dirty=1 в БД, их нет в c.items),
+      // ещё не отправлены: удалять их нельзя, иначе новая заметка гибнет до
+      // первого POST.
+      final dbRows = await db.select(db.items).get();
+      for (final r in dbRows) {
+        if (c.items.containsKey(r.id)) continue;
+        if (r.dirty) continue; // локальная правка/новое — ждёт своей отправки
+        await dao.deleteItem(r.id);
       }
       for (final it in c.items.values) {
         await _upsert(c, it);

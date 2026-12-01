@@ -1,10 +1,8 @@
-import 'dart:typed_data';
-
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pncore/pncore.dart' as core;
 
 import '../crypto/session.dart';
-import '../db/dao.dart';
 import '../state/providers.dart';
 import '../util/applog.dart';
 
@@ -14,21 +12,23 @@ import '../util/applog.dart';
 /// (MK выводится из email+пароля), либо ключ сменился при восстановлении.
 /// Заметки при этом лежат в БД, но не читаются текущим MK. Процедура:
 ///  1) из введённых email/пароля выводится кандидат MK (Argon2, ~10 с);
-///  2) ПРОБОВАНИЕ: кандидат должен открыть хотя бы один существующий
-///     конверт (XChaCha20-Poly1305 аутентифицирован — неверный ключ
-///     математически не пройдёт). Ни один конверт не открылся — ключ
-///     отвергается, БД не тронута;
-///  3) только после успешного пробования кандидат становится MK сессии и
-///     кладётся в secure storage; заметки расшифровываются на месте,
-///     перезапечат данных НЕ выполняется (данные не меняются).
-/// Данные на диске не пишутся вообще, пока кандидат не доказан.
+///  2) ПРОБОВАНИЕ: кандидат должен аутентифицированно открыть конверты
+///     (XChaCha20-Poly1305 — неверный ключ математически не пройдёт) НЕ
+///     ХУЖЕ, чем текущий MK (v1.7.9: защита от «понижения» ключа, когда
+///     кандидат открывает одну древнюю заметку, а текущий — все);
+///  3) только после пробования кандидат становится MK сессии.
+/// Ни один шифртекст не перезапечатывается — данные на диске не меняются.
+/// v1.7.9: пробег по конвертам — в изоляторе (правило «crypto always in
+/// isolate»); при смене email токены старой учётки стираются, чтобы заметки
+/// под новым MK не ушли в чужое облако.
 typedef MkDerive = Future<List<int>> Function(String email, String password);
 
 enum RekeyResult {
   /// кандидат открыл заметки — они снова читаемы
   ok,
 
-  /// ключ не подошёл (ни один конверт не открылся) или пустой ввод
+  /// ключ не подошёл (ни один конверт не открылся), открыл хуже текущего
+  /// или пустой ввод
   rejected,
 
   /// нет ни одной заметки, чтобы проверить ключ
@@ -40,71 +40,103 @@ class RekeyService {
   /// в провайдере, а создаваться может из любого места.
   final T Function<T>(ProviderListenable<T> provider) read;
   final MkDerive derive;
+  // v1.7.9: in-flight guard — два конкурентных rekey (Enter+клик) дают два
+  // Argon2 и два setMk; второй — всегда лишний.
+  bool _inFlight = false;
   RekeyService(this.read, {MkDerive? derive})
       : derive = derive ??
             ((email, pw) async =>
                 (await CryptoIsolate.mkFromPassword(email, pw)).toList());
 
-  /// Кандидат открыл хотя бы один конверт из rows? Проверка аутентифицированная.
-  static bool candidateOpensRows(List<NoteRow> rows, Uint8List mk) {
-    for (final r in rows) {
-      try {
-        core.unsealNote(r.id, mk, r.envelopeB64);
-        return true;
-      } catch (_) {
-        continue;
-      }
-    }
-    return false;
+  /// Сколько конвертов ключ открыл аутентифицированно. [pairs] — (item id,
+  /// envelope b64): AAD привязан к id, голые конверты передать нельзя.
+  /// v1.7.9: боевой путь — compute (crypto always in isolate); в тестах
+  /// подменяется инстанс-полем [opener] (isolate-порты не живут в FakeAsync).
+  static Future<int> openCount(List<(String, String)> pairs, Uint8List mk) =>
+      compute(_openCountJob, (pairs, mk));
+
+  Future<int> Function(List<(String, String)>, Uint8List) opener = openCount;
+
+  /// Проба кандидата идёт на всех заметках БД (в т.ч. в корзине — там тоже
+  /// конверты).
+  Future<List<(String, String)>> noteEnvelopes() async {
+    final db = read(databaseProvider);
+    final rows = await (db.select(db.items)
+          ..where((t) => t.kind.equals('note')))
+        .get();
+    return rows.map((r) => (r.id, r.bodyEnvelopeB64)).toList();
   }
 
   Future<RekeyResult> rekey(
       {required String email, required String password}) async {
     email = email.trim().toLowerCase();
     if (email.isEmpty || password.isEmpty) return RekeyResult.rejected;
-    // кандидата проверяем на ВСЕХ строках заметок (в т.ч. удалённых —
-    // в корзине тоже лежат конверты)
-    final db = read(databaseProvider);
-    final rows = await (db.select(db.items)
-          ..where((t) => t.kind.equals('note')))
-        .get();
-    if (rows.isEmpty) return RekeyResult.noNotes;
+    if (_inFlight) return RekeyResult.rejected;
+    _inFlight = true;
+    try {
+      return await _rekeyInner(email, password);
+    } finally {
+      _inFlight = false;
+    }
+  }
+
+  Future<RekeyResult> _rekeyInner(
+      String email, String password) async {
+    final pairs = await noteEnvelopes();
+    if (pairs.isEmpty) return RekeyResult.noNotes;
     final mkBytes = await derive(email, password);
     final mk = _asMk(mkBytes);
-    final opened = candidateOpensRows(
-        rows
-            .map((r) => NoteRow(
-                id: r.id,
-                kind: r.kind,
-                envelopeB64: r.bodyEnvelopeB64,
-                openMeta: const {},
-                version: r.version,
-                syncedVersion: r.syncedVersion,
-                updatedAt: r.updatedAt,
-                dirty: r.dirty,
-                title: '',
-                text: '',
-                meta: const {}))
-            .toList(),
-        mk);
-    if (!opened) {
+    final candOpened = await opener(pairs, mk);
+    if (candOpened == 0) {
       AppLog.i('rekey', 'кандидат MK не открыл ни один конверт — отвергнут');
       return RekeyResult.rejected;
     }
-    // доказан: становимся им. setMk пишет в secure storage (best-effort),
-    // биометрическую копию перезаряжаем, если опция включена.
     final session = read(mkSessionProvider);
+    final cur = session.mk;
+    if (cur != null) {
+      final curOpened = await opener(pairs, cur);
+      if (curOpened > candOpened) {
+        AppLog.i('rekey',
+            'кандидат открыл $candOpened строк, текущий ключ — $curOpened: понижение отвергнуто');
+        return RekeyResult.rejected;
+      }
+    }
+    // доказан. Если учётка меняется — токены старой учётки не должны
+    // пережить замену (иначе заметки под новым MK улетят в чужое облако).
+    final oldEmail = read(emailProvider);
+    if (oldEmail != null && oldEmail != email) {
+      AppLog.i('rekey', 'смена учётки — токены старой выбрасываются');
+      await session.clearAll(); // MK/токены/биометрическая копия — всё;
+      // ниже setMk запишет доказанный ключ заново
+    }
+    // v1.7.9 (I2): email-мета пишется ДО setMk. Разрыв между шагами даёт
+    // «email новый, MK старый» — разблокировка выведет MK из нового email,
+    // он доказан на конвертах и пройдёт; обратный порядок блокировал
+    // пользователя на его же аккаунте.
+    await read(daoProvider).metaSet('email', email);
     await session.setMk(mk);
     if (await read(daoProvider).metaGet('biometric_unlock') == '1') {
       await session.storeBiometricMk(mk);
     }
-    await read(daoProvider).metaSet('email', email);
     read(emailProvider.notifier).state = email;
     AppLog.i('rekey',
-        'MK заменён проверенным ключом — строк-кандидатов: ${rows.length}');
+        'MK заменён проверенным ключом — открыто $candOpened из ${pairs.length}');
     await read(notesProvider.notifier).refresh();
     return RekeyResult.ok;
   }
+}
+
+int _openCountJob((List<(String, String)>, Uint8List) a) {
+  var n = 0;
+  for (final (id, env) in a.$1) {
+    try {
+      core.unsealNote(id, a.$2, env);
+      n++;
+    } catch (_) {
+      continue;
+    }
+  }
+  return n;
 }
 
 final rekeyServiceProvider =

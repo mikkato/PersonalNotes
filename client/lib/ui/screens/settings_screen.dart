@@ -580,11 +580,14 @@ class SettingsScreen extends ConsumerWidget {
               // UnlockScreen button cannot resurrect from cached state.
               await ref.read(mkSessionProvider).clearAll();
               AppLog.i('auth', 'выход — локальные ключи удалены');
-              // v1.7.3: ключ LLM-провайдера не должен пережить выход
-              // (best-effort с таймаутом: вне Android канал плагина может и
+              // v1.7.3/v1.7.9: ключ И черновик ключа LLM-провайдера не должны
+              // пережить выход. wipe() стирает оба (pn.llm_key + pn.llm_key_draft;
+              // setApiKey('') черновик не трогал — секрет всплывал на странице
+              // эндпоинта после повторного входа).
+              // best-effort с таймаутом: вне Android канал плагина может и
               // не ответить — logout не должен на этом зависать)
               try {
-                await ref.read(llmSettingsProvider.notifier).setApiKey('');
+                await ref.read(llmSettingsStoreProvider).wipe();
               } catch (e) {
                 AppLog.e('llm', e);
               }

@@ -54,6 +54,47 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     try {
       final dao = ref.read(daoProvider);
       final settings = ref.read(settingsProvider);
+      // v1.7.9 (данные-безопасность, C2): локальная БД и sync-курсор
+      // привязаны к аккаунту+серверу (глобальный seq на сервере). Вход под
+      // другим email/сервером поверх чужой базы = «немые» строки, утечка
+      // dirty-строк в чужое облако и потеря изменений под курсором. При
+      // смене учётки/сервера — явный сброс локальной базы с подтверждением.
+      final newEmail = _email.text.trim().toLowerCase();
+      final newUrl = _server.text.trim();
+      final oldEmail = await dao.metaGet('email');
+      final oldUrl = await dao.metaGet('server_url');
+      final hasLocal = (await dao.metaGet('cursor')) != null ||
+          (await dao.anyLocalRows());
+      if (hasLocal && (oldEmail != newEmail || oldUrl != newUrl)) {
+        if (!mounted) return;
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (c) => AlertDialog(
+            key: const Key('login-switch-account'),
+            title: const Text('Смена аккаунта или сервера'),
+            content: const Text(
+                'Локальные заметки и история синхронизации относятся к '
+                'прежнему аккаунту/серверу и будут очищены, затем данные '
+                'загрузятся заново с нового сервера. Несинхронизированные '
+                'изменения будут потеряны. Продолжить?'),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(c, false),
+                  child: const Text('Отмена')),
+              FilledButton(
+                  key: const Key('login-switch-confirm'),
+                  onPressed: () => Navigator.pop(c, true),
+                  child: const Text('Очистить и войти')),
+            ],
+          ),
+        );
+        if (ok != true) {
+          if (mounted) setState(() => _busy = false);
+          return;
+        }
+        await dao.wipeAllLocal(); // поднимает dbEpoch — in-flight sync встанет
+        AppLog.i('auth', 'смена аккаунта/сервера — локальная база сброшена');
+      }
       await dao.metaSet('server_url', _server.text.trim());
       await dao.metaSet('email', _email.text.trim().toLowerCase());
       await dao.metaSet('device_name', settings.deviceName);

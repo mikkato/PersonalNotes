@@ -72,7 +72,19 @@ void main() {
         databaseProvider.overrideWithValue(db),
         mkSessionProvider.overrideWithValue(session),
         llmSettingsStoreProvider.overrideWithValue(LlmSettingsStore(memStore: {})),
-        rekeyServiceProvider.overrideWith((ref) => RekeyService(ref.read, derive: derive)),
+        rekeyServiceProvider.overrideWith((ref) => RekeyService(ref.read,
+            derive: derive)
+          // isolate-порты не живут в FakeAsync — в тестах проба синхронная
+          ..opener = ((pairs, mk) async {
+            var n = 0;
+            for (final (id, env) in pairs) {
+              try {
+                core.unsealNote(id, mk, env);
+                n++;
+              } catch (_) {}
+            }
+            return n;
+          })),
       ]);
 
   setUp(() {
@@ -124,6 +136,21 @@ void main() {
     expect(await dao.metaGet('email'), 'right@x.z');
   });
 
+  test('rekey: кандидат, открывающий МЕНЬШЕ текущего ключа, отвергнут '
+      '(защита от понижения MK), состояние не тронуто', () async {
+    // текущий MK сессии (_mkWrong из setUp) открывает две заметки;
+    // кандидат (_mkRight) открывает только одну -> rejected, MK тот же.
+    await seedSealed(dao, '01NOTESEALEDWITHRIGHTKEY000A', 'одна', _mkRight);
+    await seedSealed(dao, '01NOTESEALEDWITHWRONGKEY000A', 'другая', _mkWrong);
+    await seedSealed(dao, '01NOTESEALEDWITHWRONGKEY000B', 'третья', _mkWrong);
+    container = makeContainer((e, p) async => _mkRight);
+    final r = await container.read(rekeyServiceProvider)
+        .rekey(email: 'right@x.z', password: 'pw');
+    expect(r, RekeyResult.rejected);
+    expect(session.mk, _mkWrong); // не заменён
+    expect(await dao.metaGet('email'), isNot('right@x.z')); // email не переписан
+  });
+
   testWidgets('баннер виден на нечитаемых и исчезает после расшифровки',
       (tester) async {
     await seedSealed(dao, '01NOTESEALEDWITHRIGHTKEY0003', 'секрет', _mkRight);
@@ -139,7 +166,16 @@ void main() {
     await tester.enterText(
         find.byKey(const Key('rekey-password')), 'correct-pw');
     await tester.tap(find.byKey(const Key('rekey-submit')));
-    await tester.pump(); //derive-футурка (мгновенная в тесте)
+    // v1.7.9: проба кандидата идёт через compute (реальный isolate) —
+    // пока он работает, крутится LinearProgressIndicator и pumpAndSettle
+    // бы таймаутился. Докатываем до результата диалога polls-кадрами.
+    for (var i = 0; i < 100; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+      if (find.byKey(const Key('rekey-close')).evaluate().isNotEmpty ||
+          find.byKey(const Key('rekey-error')).evaluate().isNotEmpty) {
+        break;
+      }
+    }
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('rekey-close')), findsOneWidget);
     await tester.tap(find.byKey(const Key('rekey-close')));

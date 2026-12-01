@@ -242,6 +242,13 @@ class Dao {
         await _bumpEpoch(); // v1.7
       });
 
+  /// v1.7.9: есть ли хоть одна локальная строка (для гейта смены аккаунта
+  /// на LoginScreen — пустая база не требует подтверждения сброса).
+  Future<bool> anyLocalRows() async {
+    final q = db.select(db.items)..limit(1);
+    return (await q.get()).isNotEmpty;
+  }
+
   /// v1.7: поколение БД — сигнал in-flight sync-циклам сбросить свой снимок
   /// (см. DriftSyncStore._epochIntact).
   Future<void> _bumpEpoch() async {

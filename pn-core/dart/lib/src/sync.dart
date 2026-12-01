@@ -443,9 +443,16 @@ Future<MergeResult> _mergeWithServer(String itemId, Map server,
         if (ch['op'] == 'delete') {
           // B5-контракт: tombstone hard-delete — убираем item из модели.
           final stale = items[itemId];
-          // Rev 1.1: tombstone поверх не-аканутых локальных правок — конфликт.
+          // v1.7.9 (C4): tombstone поверх не-аканутых локальных правок —
+          // раньше локальная версия удалялась, а «конфликт» был фиктивным
+          // (пушить обратно было нечего). Теперь правку сохраняем: item
+          // переживает tombstone как новый dirty-item (syncedVersion=0 →
+          // при push создастся заново; серверный 409-merge отработает).
           if (stale != null && stale.dirty) {
             report['conflicted']!.add(itemId);
+            stale.syncedVersion = 0;
+            cursor = ch['seq'] as int;
+            continue;
           }
           items.remove(itemId);
           final wasGhost = ghosts.remove(itemId) != null;

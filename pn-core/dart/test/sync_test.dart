@@ -452,7 +452,8 @@ void main() {
     expect(r5['k'], 1);
   });
 
-  test('Rev1.1 tombstone of dirty item -> conflicted + ghostPersister(null)', () async {
+  test('v1.7.9 tombstone of dirty item -> local edit survives as re-create',
+      () async {
     final cA = makeClient(srv);
     cA.newNote(item, 'doomed', meta);
     await cA.push();
@@ -475,8 +476,14 @@ void main() {
     cB.ghostPersister = (id, g, u) => cleared[id] = g == null;
     final rep = await cB.pull();
     expect(rep['conflicted'], contains(item));
-    expect(cB.items.containsKey(item), isFalse);
-    expect(cleared[item], isTrue); // null-signal received
+    // v1.7.9 (C4): локальная не-аканутая правка НЕ уничтожается tombstone —
+    // item остаётся dirty со syncedVersion=0 (push создаст его заново)
+    expect(cB.items.containsKey(item), isTrue);
+    expect(cB.items[item]!.dirty, isTrue);
+    expect(cB.items[item]!.syncedVersion, 0);
+    expect(cleared.containsKey(item), isFalse); // null-signal НЕ шлётся
+    // курсор всё же двинут за tombstone
+    expect(cB.cursor, srv.seq);
   });
 
   test('export_json shape', () async {

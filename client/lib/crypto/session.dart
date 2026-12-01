@@ -107,7 +107,15 @@ class MkSession {
       h = null;
     }
     if (h == null) return false;
-    _mk = _fromHex(h);
+    try {
+      // v1.7.9 (I4): битый/обрезанный hex в хранилище не должен уронить
+      // авторазблокировку unhandled-исключением (shell._onResumed зовёт
+      // restore() без обработчика).
+      _mk = _fromHex(h);
+    } catch (_) {
+      await clear();
+      return false;
+    }
     return true;
   }
 

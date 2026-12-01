@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../crypto/biometric_unlock.dart';
 import '../../crypto/kit.dart';
+import '../../crypto/rekey.dart';
 import '../../crypto/session.dart';
 import '../../state/api_provider.dart';
 import '../../state/providers.dart';
@@ -86,6 +87,39 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
     });
     try {
       final mk = await CryptoIsolate.mkFromPassword(email, _pw.text);
+      // v1.7.9 (данные-безопасность, C1): хранимый pn.mk открывает заметки,
+      // а кандидат — нет: это опечатка в пароле. Не записываем — иначе
+      // единственный рабочий ключ перезаписывается мусором и весь список
+      // становится «не читается» (реальный инцидент владельца). Если же
+      // хранимый ключ тоже ничего не открывает (сломанное состояние),
+      // писать нечего не хуже: пускаем — путь к «Расшифровать» жив.
+      final session = ref.read(mkSessionProvider);
+      final svc = ref.read(rekeyServiceProvider);
+      final pairs = await svc.noteEnvelopes();
+      if (pairs.isNotEmpty) {
+        final candMk = Uint8List.fromList(mk);
+        final opened = await svc.opener(pairs, candMk);
+        if (opened == 0) {
+          final hadMem = session.mk != null;
+          final storedOk = hadMem || await session.restore();
+          final stored = session.mk;
+          var storedOpened = 0;
+          if (storedOk && stored != null) {
+            storedOpened = await svc.opener(pairs, stored);
+          }
+          if (!hadMem) session.lockInMemory();
+          if (storedOpened > 0) {
+            AppLog.i('unlock',
+                'кандидат MK не открыл ни один конверт, хранимый открывает $storedOpened — разблокировка отвергнута, ключ не тронут');
+            _shake.forward(from: 0);
+            if (mounted) {
+              setState(() => _error =
+                  'Пароль не подошёл — заметки этим ключом не открываются');
+            }
+            return;
+          }
+        }
+      }
       await ref.read(mkSessionProvider).setMk(mk);
       // Opted in? Re-arm the biometric copy of the MK after every *successful
       // password* unlock (spec: mk_unlock only ever comes from a real
