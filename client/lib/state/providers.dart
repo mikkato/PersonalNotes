@@ -60,6 +60,9 @@ final orchestratorProvider = Provider<SyncOrchestrator>((ref) {
       if (t != null) ref.read(accessTokenProvider.notifier).state = t;
       return t;
     },
+    // v1.8.0 «Хранить локально»: sync полностью выключён в локальном режиме.
+    localOnly: () async =>
+        await Dao(ref.read(databaseProvider)).metaGet('local_only') == '1',
   );
   // GAP-2: connectivity_plus was declared but never wired — start watching
   // so reconnecting Wi-Fi/data drains the outbox immediately. Android-only:
@@ -74,6 +77,11 @@ final syncStatusProvider = StreamProvider<SyncStatus>((ref) {
   final o = ref.watch(orchestratorProvider);
   return o.statusStream;
 });
+
+/// v1.8.0: режим «Хранить локально» (выбор при стартовой настройке).
+/// От него зависит видимость пункта «Локальное хранилище» в настройках.
+final localOnlyProvider = FutureProvider<bool>((ref) async =>
+    await Dao(ref.watch(databaseProvider)).metaGet('local_only') == '1');
 
 // ---------- notes ----------
 

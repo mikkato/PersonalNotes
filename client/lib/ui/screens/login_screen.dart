@@ -25,6 +25,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _pw = TextEditingController();
   bool _busy = false;
   String? _error;
+  // v1.8.0: «Хранить локально» — аккаунт нужен (MK = ключ от пароля), но
+  // синхронизация выключается: заметки не покидают устройство.
+  bool _localOnly = false;
 
   @override
   void dispose() {
@@ -98,11 +101,26 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       await dao.metaSet('server_url', _server.text.trim());
       await dao.metaSet('email', _email.text.trim().toLowerCase());
       await dao.metaSet('device_name', settings.deviceName);
+      // v1.8.0: локальный режим включается на месте и снимается, если
+      // пользователь передумал (тогда синхронизация снова жива).
+      if (_localOnly) {
+        await dao.metaSet('local_only', '1');
+        AppLog.i('auth', 'режим «Хранить локально» включён при настройке');
+      } else {
+        await dao.metaDelete('local_only');
+      }
       ref.read(serverUrlProvider.notifier).state = _server.text.trim();
       ref.read(emailProvider.notifier).state = _email.text.trim().toLowerCase();
       // BLOCKER-1: login issues access+refresh; mount them before Unlock.
-      await mountAuth(ref, _server.text.trim(),
-          _email.text.trim().toLowerCase(), _pw.text, settings.deviceName);
+      // v1.8.0: в локальном режиме сервер не нужен вообще (учётка — только
+      // источник ключа MK=email+пароль): не дёргаем /api/auth/login, иначе
+      // настройка без сети была бы невозможна.
+      if (!_localOnly) {
+        await mountAuth(ref, _server.text.trim(),
+            _email.text.trim().toLowerCase(), _pw.text, settings.deviceName);
+      } else {
+        AppLog.i('auth', 'локальный режим — вход на сервер пропущен');
+      }
       if (!mounted) return;
       await Navigator.of(context).pushReplacement(
           MaterialPageRoute(builder: (_) => const UnlockScreen()));
@@ -151,6 +169,20 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         style: TextStyle(color: Theme.of(context).colorScheme.error)),
                   ),
                 const SizedBox(height: 16),
+                CheckboxListTile(
+                  key: const Key('login-local-only'),
+                  value: _localOnly,
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: const Text('Хранить локально'),
+                  subtitle: const Text(
+                      'заметки не синхронизируются с сервером; '
+                      'резервные копии — экспорт в папку'),
+                  onChanged: _busy
+                      ? null
+                      : (v) => setState(() => _localOnly = v ?? false),
+                ),
                 FilledButton(
                   onPressed: _busy ? null : _submit,
                   child: _busy

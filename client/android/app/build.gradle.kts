@@ -61,6 +61,11 @@ android {
     }
 }
 
+dependencies {
+    // v1.8.0 «Хранить локально»: запись экспорта в SAF-папку (DocumentFile)
+    implementation("androidx.documentfile:documentfile:1.0.1")
+}
+
 kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17

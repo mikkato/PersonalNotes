@@ -39,6 +39,48 @@ class MainActivity : FlutterFragmentActivity() {
 
     @Volatile private var deviceWasLocked = false
 
+    // ---- v1.8.0 «Хранить локально» ----
+    private companion object { const val REQ_PICK_FOLDER = 41 }
+    private var pendingFolderResult: MethodChannel.Result? = null
+
+    /// Человекочитаемое имя папки + живой ли persistable-грант.
+    private fun folderInfo(uri: String?): Map<String, Any?> {
+        if (uri.isNullOrEmpty()) return mapOf("ok" to false)
+        val granted = contentResolver.persistedUriPermissions.any {
+            it.uri.toString() == uri && it.isWritePermission
+        }
+        val name = try {
+            val tree = androidx.documentfile.provider.TreeDocumentTree
+                .fromUri(Uri.parse(uri))
+            tree?.uri?.lastPathSegment
+                ?.substringAfterLast('%') ?: uri
+        } catch (_: Exception) {
+            uri.substringAfterLast('/')
+        }
+        return mapOf("ok" to true, "granted" to granted, "name" to name)
+    }
+
+    override fun onActivityResult(
+        requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_FOLDER) {
+            val res = pendingFolderResult
+            pendingFolderResult = null
+            val uri = data?.data
+            if (resultCode != RESULT_OK || uri == null) {
+                res?.success(null)
+                return
+            }
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            } catch (_: Exception) {}
+            res?.success(uri.toString())
+        }
+    }
+
     private val lockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -121,6 +163,74 @@ class MainActivity : FlutterFragmentActivity() {
                         } catch (_: Exception) {
                             result.success(false)
                         }
+                    }
+                    // ---- v1.8.0 «Хранить локально»: папка экспорта (SAF) ----
+                    "chooseFolder" -> {
+                        // ACTION_OPEN_DOCUMENT_TREE даёт persistable-грант:
+                        // право записи переживает перезапуск приложения.
+                        if (pendingFolderResult != null) {
+                            result.error("busy", "Выбор папки уже идёт", null)
+                            return@setMethodCallHandler
+                        }
+                        pendingFolderResult = result
+                        val intent =
+                            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                        try {
+                            startActivityForResult(
+                                intent, REQ_PICK_FOLDER)
+                        } catch (e: Exception) {
+                            pendingFolderResult = null
+                            result.error("no_ui", e.message, null)
+                        }
+                    }
+                    "folderInfo" -> {
+                        val uri = call.argument<String>("uri")
+                        result.success(
+                            folderInfo(uri))
+                    }
+                    "writeToFolder" -> {
+                        val uri = call.argument<String>("uri")
+                        val name = call.argument<String>("name")
+                        val b64 = call.argument<String>("dataB64")
+                        if (uri == null || name == null || b64 == null) {
+                            result.error("args", "uri/name/dataB64 required",
+                                null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val tree = Uri.parse(uri)
+                            val docTree =
+                                androidx.documentfile.provider.DocumentFile
+                                    .fromTreeUri(this, tree)
+                                ?: throw Exception("bad tree uri")
+                            // перезапись: то же имя — удалить старый файл
+                            docTree.findFile(name)?.delete()
+                            val out = docTree.createFile(
+                                "application/octet-stream", name)
+                                ?: throw Exception("createFile failed")
+                            contentResolver.openOutputStream(out)?.use { os ->
+                                os.write(android.util.Base64.decode(
+                                    b64, android.util.Base64.DEFAULT))
+                            }
+                            result.success(mapOf(
+                                "ok" to true,
+                                "path" to (docTree.uri.path ?: uri)))
+                        } catch (e: Exception) {
+                            result.success(mapOf(
+                                "ok" to false,
+                                "error" to (e.message ?: "write failed")))
+                        }
+                    }
+                    "forgetFolder" -> {
+                        val uri = call.argument<String>("uri")
+                        try {
+                            if (uri != null) contentResolver
+                                .releasePersistableUriPermission(
+                                    Uri.parse(uri),
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                        } catch (_: Exception) {}
+                        result.success(true)
                     }
                     else -> result.notImplemented()
                 }

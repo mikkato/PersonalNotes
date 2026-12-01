@@ -1,11 +1,16 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show Uint8List;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../export/archive.dart';
 import '../../state/providers.dart';
+import '../../storage/local_storage.dart';
 import '../user_error.dart';
 import '../../util/applog.dart';
 
@@ -62,24 +67,54 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
       final dir = await getTemporaryDirectory();
       final md = exportMarkdown(records);
       String name;
+      Uint8List bytes;
       switch (kind) {
         case 'json':
           name = 'PersonalNotes-export.json';
-          File('${dir.path}/$name')
-              .writeAsStringSync(exportJsonSnapshot(records));
+          bytes = utf8.encode(exportJsonSnapshot(records));
         case 'md':
           // markdown tree zipped so the share sheet can carry folders
           name = archiveFileName().replaceAll('.pnzip', '-md.zip');
-          File('${dir.path}/$name').writeAsBytesSync(mdArchive(md));
+          bytes = mdArchive(md);
         default:
           name = archiveFileName();
-          File('${dir.path}/$name').writeAsBytesSync(buildArchiveZip(records));
+          bytes = buildArchiveZip(records);
       }
+      final tmp = File('${dir.path}/$name')..writeAsBytesSync(bytes);
       if (!mounted) return;
       setState(() => _progress = 100);
+      // v1.8.0: «куда сохранить» — выбор папки сохранения экспортного файла.
+      // Папка даётся SAF-грантом (страница «Локальное хранилище»); «Отправить»
+      // сохраняет прежнее поведение share sheet.
+      if (!mounted) return;
+      final savedUri = await ref.read(daoProvider).metaGet('export_folder');
+      if (!mounted) return;
+      final choice = await showDialog<_SaveChoice>(
+        context: context,
+        builder: (c) => _SaveWhereDialog(name: name, folderUri: savedUri),
+      );
+      if (!mounted || choice == null) return;
+      String doneMsg;
+      if (choice.share) {
+        await Share.shareXFiles([XFile(tmp.path, name: name)]);
+        doneMsg = 'Экспортировано заметок: ${md.length} → $name';
+      } else {
+        final ls = ref.read(localStorageProvider);
+        var uri = choice.folderUri ?? savedUri;
+        if (choice.repick || uri == null || uri.isEmpty) {
+          if (!mounted) return;
+          final picked = await ls.chooseFolder();
+          if (picked == null) return; // отмена системного выбора
+          uri = picked;
+          await ref.read(daoProvider).metaSet('export_folder', picked);
+        }
+        final path = await ls.writeExport(uri, name, bytes);
+        doneMsg = 'Сохранено в папку: $path';
+      }
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           key: const Key('export-snackbar'),
-          content: Text('Экспортировано заметок: ${md.length} → $name')));
+          content: Text(doneMsg)));
     } catch (e) {
       AppLog.e('ui', 'export failed: $e');
       if (mounted) {
@@ -148,6 +183,77 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
             ),
         ],
       ),
+    );
+  }
+}
+
+/// Ответ диалога «Куда сохранить»: share-ш sheet, сохранение в [folderUri]
+/// (или сначала сменить папку — [repick]).
+class _SaveChoice {
+  final bool share;
+  final String? folderUri;
+  final bool repick;
+  const _SaveChoice.shareSheet()
+      : share = true,
+        folderUri = null,
+        repick = false;
+  const _SaveChoice.toFolder(this.folderUri, {this.repick = false})
+      : share = false;
+}
+
+/// Человекочитаемое имя SAF-папки из URI (…tree/primary%3DDocuments%2FNotes).
+String _folderDisplayName(String uri) {
+  final last = uri.split('/').last;
+  final decoded = Uri.decodeComponent(last);
+  final i = decoded.lastIndexOf(':');
+  return i >= 0 ? decoded.substring(i + 1) : decoded;
+}
+
+/// v1.8.0: «Куда сохранить» — выбор папки сохранения экспортного файла
+/// (или обычный share sheet). Плотно, без декоративных отступов.
+class _SaveWhereDialog extends StatelessWidget {
+  final String name;
+  final String? folderUri;
+  const _SaveWhereDialog({required this.name, this.folderUri});
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      key: const Key('export-save-where'),
+      title: const Text('Сохранить файл'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(name, style: const TextStyle(fontSize: 13)),
+          if (folderUri != null && folderUri!.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text('папка: ${_folderDisplayName(folderUri!)}',
+                key: const Key('export-folder-current'),
+                style: const TextStyle(fontSize: 12)),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+            key: const Key('export-save-share'),
+            onPressed: () =>
+                Navigator.pop(context, const _SaveChoice.shareSheet()),
+            child: const Text('Отправить…')),
+        if (folderUri != null && folderUri!.isNotEmpty)
+          FilledButton(
+              key: const Key('export-save-folder'),
+              onPressed: () =>
+                  Navigator.pop(context, _SaveChoice.toFolder(folderUri)),
+              child: const Text('Сохранить в папку')),
+        TextButton(
+            key: const Key('export-save-pick'),
+            onPressed: () => Navigator.pop(
+                context, _SaveChoice.toFolder(folderUri, repick: true)),
+            child: Text(folderUri != null && folderUri!.isNotEmpty
+                ? 'Другая папка…'
+                : 'Выбрать папку…')),
+      ],
     );
   }
 }

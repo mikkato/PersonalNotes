@@ -16,6 +16,7 @@ import '../user_error.dart';
 import '../widgets/update_tile.dart';
 import 'llm_endpoint_screen.dart';
 import 'duplicates_screen.dart';
+import 'local_storage_screen.dart';
 import 'log_viewer_screen.dart';
 import 'export_screen.dart';
 
@@ -442,6 +443,18 @@ class SettingsScreen extends ConsumerWidget {
                 builder: (_) => const LogViewerScreen())),
           ),
           const Divider(),
+          // v1.8.0: появляется только если при стартовой настройке выбран
+          // режим «Хранить локально» (или включён позже — тем же путём).
+          if (ref.watch(localOnlyProvider).valueOrNull == true)
+            ListTile(
+              key: const Key('settings-local-storage'),
+              title: const Text('Локальное хранилище'),
+              subtitle: const Text('папка для экспорта, права доступа, '
+                  'локальные данные'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => const LocalStorageScreen())),
+            ),
           ListTile(
             key: const Key('export-archive-entry'),
             title: const Text('Экспорт и архив'),

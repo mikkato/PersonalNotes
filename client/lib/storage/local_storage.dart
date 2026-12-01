@@ -1,0 +1,74 @@
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../util/applog.dart';
+
+/// v1.8.0 «Хранить локально»: папка для экспортных файлов.
+///
+/// Android: SAF (ACTION_OPEN_DOCUMENT_TREE) — приложение получает
+/// persistable read/write грант на выбранную папку: право переживает
+/// перезапуск, доступ к обычным приватным каталогам системы не требуется.
+/// Гейт «локальный режим» (meta local_only) живёт отдельно — здесь только
+/// хранилище файлов. Тесты подменяют [channel] или весь сервис.
+class LocalStorage {
+  static const channel = MethodChannel('pn/device');
+
+  /// Вызвать системный выбор папки. null = пользователь отменил.
+  Future<String?> chooseFolder() async {
+    try {
+      final r = await channel.invokeMethod<String>('chooseFolder');
+      AppLog.i('storage',
+          r == null ? 'выбор папки отменён' : 'папка выбрана: $r');
+      return r;
+    } on PlatformException catch (e) {
+      AppLog.e('storage', 'chooseFolder: ${e.message}');
+      rethrow;
+    }
+  }
+
+  /// {ok, granted, name} — имя папки и жив ли persistable-грант на запись.
+  Future<Map> folderInfo(String uri) async {
+    try {
+      final r = await channel.invokeMapMethod<String, dynamic>(
+          'folderInfo', {'uri': uri});
+      return r ?? const {'ok': false};
+    } on PlatformException catch (e) {
+      AppLog.e('storage', 'folderInfo: ${e.message}');
+      return {'ok': false, 'error': e.message};
+    }
+  }
+
+  /// Записать файл в SAF-папку. Возвращает путь для показа пользователю;
+  /// ошибка — Exception с человекочитаемым текстом.
+  Future<String> writeExport(String uri, String name, List<int> bytes) async {
+    final r = await channel.invokeMapMethod<String, dynamic>('writeToFolder', {
+      'uri': uri,
+      'name': name,
+      // SAF-поток не любит гигантские строки; для экспорта в десятки МБ
+      // это приемлемо (запись одна, не на каждый кадр)
+      'dataB64': base64Encode(bytes),
+    });
+    if (r == null || r['ok'] != true) {
+      throw Exception(r?['error'] ?? 'запись не выполнена');
+    }
+    final path = r['path'] as String? ?? name;
+    AppLog.i('storage', 'экспорт записан в папку: $path');
+    return path;
+  }
+
+  /// Снять грант (пользователь сменил/забыл папку).
+  Future<void> forgetFolder(String uri) async {
+    try {
+      await channel.invokeMethod('forgetFolder', {'uri': uri});
+      AppLog.i('storage', 'грант на папку снят');
+    } on PlatformException catch (e) {
+      AppLog.e('storage', 'forgetFolder: ${e.message}');
+    }
+  }
+}
+
+/// Сервис доступ везде (на десктопе/тестах канал молчит — PlatformException
+/// вызывающий слой переводит в понятный текст).
+final localStorageProvider = Provider<LocalStorage>((_) => LocalStorage());

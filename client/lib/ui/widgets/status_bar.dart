@@ -128,6 +128,7 @@ class _SyncStatusBarState extends ConsumerState<SyncStatusBar>
     final phase = switch (sync.phase) {
       'syncing' => 'синхронизация…',
       'offline' => 'офлайн',
+      'local' => 'локальный режим — без сервера',
       'error' => 'ошибка синхронизации',
       'no-session' => 'нет сессии',
       _ => sync.dirtyCount > 0

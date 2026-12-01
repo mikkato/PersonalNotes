@@ -20,7 +20,9 @@ import 'store.dart';
 const bool featureSse = false;
 
 class SyncStatus {
-  final String phase; // idle | syncing | error | offline
+  /// v1.8.0: фаза 'local' — синхронизация выключена режимом
+  /// «Хранить локально» (см. SyncOrchestrator.localOnly).
+  final String phase; // idle | syncing | error | offline | local
   final String? error;
   final int cursor;
   final int dirtyCount;
@@ -106,6 +108,11 @@ class SyncOrchestrator {
   final Future<List<ConnectivityResult>> Function() checkConnectivity;
   final Stream<List<ConnectivityResult>> Function() connectivityChanges;
 
+  /// v1.8.0 «Хранить локально»: когда true, синхронизация полностью
+  /// выключена — заметки не покидают устройство (данные никуда не уходят,
+  /// phase='local' виден в статус-баре).
+  final Future<bool> Function() localOnly;
+
   final _statusCtl = StreamController<SyncStatus>.broadcast();
   Stream<SyncStatus> get statusStream => _statusCtl.stream;
   SyncStatus _status = const SyncStatus();
@@ -121,10 +128,12 @@ class SyncOrchestrator {
     this.onAccessStale,
     this.rotateToken,
     this.transportFactory = _defaultTransport,
+    Future<bool> Function()? localOnly,
     Future<List<ConnectivityResult>> Function()? checkConnectivity,
     Stream<List<ConnectivityResult>> Function()? connectivityChanges,
   })  : dao = Dao(db),
         store = DriftSyncStore(db),
+        localOnly = localOnly ?? (() async => false),
         checkConnectivity = checkConnectivity ??
             (() => Connectivity().checkConnectivity()),
         connectivityChanges =
@@ -174,6 +183,14 @@ class SyncOrchestrator {
 
   Future<void> syncNow() async {
     _retriedAfter401 = false; // v1.3: один ретрай refresh на цикл
+    // v1.8.0 «Хранить локально»: режим выбран при стартовой настройке —
+    // синхронизация выключена полностью, ни один байт заметок не уходит
+    // наружу. Статус отдаём локальный, чтобы статус-бар не врал.
+    if (await localOnly()) {
+      _emit(_status.copyWith(
+          phase: 'local', error: null, dirtyCount: (await dao.dirtyIds()).length));
+      return;
+    }
     // GAP-2: cheap offline gate — skip a doomed round-trip when the OS says
     // there is no connectivity at all (badge the UI instead). Best-effort:
     // plugin missing/errors (desktop/tests) => fall through and try anyway.
@@ -566,6 +583,8 @@ Future<String> syncNowBackgroundStatus() async {
     email: () => Dao(db).metaGet('email'),
     accessToken: () => session.accessToken(),
     onTokenExpired: () async {},
+    // v1.8.0: фоновый WorkManager-sync тоже обязан уважать локальный режим
+    localOnly: () async => await Dao(db).metaGet('local_only') == '1',
     rotateToken: () async {
       final url = await Dao(db).metaGet('server_url');
       if (url == null) return null;
