@@ -208,16 +208,51 @@ void main() {
     expect(find.byType(LoginScreen), findsNothing);
   });
 
-  testWidgets('без email создание запрещено (ошибка у поля, диалог не нужен)',
+  testWidgets('без email создание запрещено (ошибка у кнопки, диалог не нужен)',
       (tester) async {
     await pumpLogin(tester);
     await settle(tester);
     await checkLocal(tester);
     await tester.tap(find.byKey(const Key('login-create-vault')));
     await tester.pump();
-    // без email кнопка не активна
+    // рой I2: неактивная кнопка без объяснения — теперь проверка по тапу
     expect(find.byKey(const Key('login-vault-dialog')), findsNothing);
+    expect(find.text('Сначала укажите email'), findsOneWidget);
     expect(session.mk, isNull);
+  });
+
+  testWidgets('рой C1: Enter в поле пароля в режиме создания ведёт в диалог, '
+      'а не на «Разблокировку»', (tester) async {
+    await pumpLogin(tester);
+    await settle(tester);
+    await tester.enterText(find.byKey(const Key('login-email')), 'x@y.z');
+    await checkLocal(tester);
+    // фокус в поле пароля login-формы + Enter → _submit обязан перенаправить
+    await tester.tap(find.byKey(const Key('login-email'))); // снять фокус email
+    await settle(tester);
+    await tester.enterText(find.widgetWithText(TextField, 'Пароль'), 'чтоугодно');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.byKey(const Key('login-vault-dialog')), findsOneWidget);
+  });
+
+  testWidgets('рой C2: локальный vault без server_url/cursor — вход на '
+      'сервер НЕ показывает wipe-диалог «Смена аккаунта»', (tester) async {
+    // состояние после «Создать пароль» + выхода из режима: строки есть,
+    // email есть, server_url и cursor — нет
+    await seed(dao, '01NOTE000000000000000000N1', 'локальная');
+    await dao.metaSet('email', 'x@y.z');
+    await pumpLogin(tester);
+    await settle(tester);
+    await tester.enterText(
+        find.widgetWithText(TextField, 'Сервер (https://…)'), 'https://srv.test');
+    await tester.enterText(find.byKey(const Key('login-email')), 'x@y.z');
+    await tester.enterText(find.widgetWithText(TextField, 'Пароль'), 'пароль');
+    await tester.tap(find.widgetWithText(FilledButton, 'Войти'));
+    await settle(tester);
+    expect(find.byKey(const Key('login-switch-account')), findsNothing);
   });
 
   testWidgets('отмена в диалоге ничего не создаёт', (tester) async {

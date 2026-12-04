@@ -49,10 +49,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   void initState() {
     super.initState();
     // кнопка «Создать пароль» требует email (MK = f(email, пароль)) —
-    // перерисовываемenabled-состояние по мере ввода
+    // перерисовываем enabled-состояние по мере ввода
     _email.addListener(() => setState(() {}));
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      final has = await ref.read(daoProvider).anyLocalRows();
+      // рой I1: «есть данные» = строки ИЛИ sync-курсор (тот же предикат,
+      // что у wipe-гейта _submit) — иначе полностью очищенная на сервере
+      // база предлагала бы создать новое хранилище поверх живого аккаунта
+      final dao = ref.read(daoProvider);
+      final has = (await dao.metaGet('cursor')) != null ||
+          (await dao.anyLocalRows());
       if (mounted) setState(() => _hasLocalData = has);
     });
   }
@@ -84,29 +89,38 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   Future<void> _createVaultDialog() async {
     final pw1 = TextEditingController();
     final pw2 = TextEditingController();
-    var error = '';
+    String? err1, err2;
     var show1 = false, show2 = false;
     String? result;
+    // рой I2: кнопку не глушим без объяснений — проверка по тапу (тот же
+    // путь, что Enter в поле пароля через _submit)
+    if (_email.text.trim().isEmpty) {
+      if (mounted) setState(() => _error = 'Сначала укажите email');
+      return;
+    }
     await showDialog<void>(
       context: context,
       builder: (c) => StatefulBuilder(builder: (c, setLocal) {
         void confirm() {
           final p = pw1.text;
-          if (p.length < 12) {
-            setLocal(() => error = 'Минимум 12 символов');
-            return;
-          }
-          if (p != pw2.text) {
-            setLocal(() => error = 'Пароли не совпадают');
-            return;
-          }
+          setLocal(() {
+            err1 = p.length < 12 ? 'Минимум 12 символов' : null;
+            err2 = p.length >= 12 && p != pw2.text
+                ? 'Пароли не совпадают'
+                : (pw2.text.isEmpty ? 'Введите пароль ещё раз' : null);
+          });
+          if (p.length < 12 || p != pw2.text) return;
           result = p;
           Navigator.pop(c);
         }
 
-        InputDecoration field(String label, bool show, void Function() toggle) =>
+        // рой I3/I4/I5: ошибка привязана к полю (errorText), политика
+        // видна в label до провала, менеджер паролей и «next» доступны
+        InputDecoration field(String label, String? err, bool show,
+                void Function() toggle) =>
             InputDecoration(
               labelText: label,
+              errorText: err,
               suffixIcon: IconButton(
                   tooltip: show ? 'Скрыть' : 'Показать',
                   icon: Icon(show ? Icons.visibility_off : Icons.visibility),
@@ -114,16 +128,23 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             );
         return AlertDialog(
           key: const Key('login-vault-dialog'),
+          // рой C1: с клавиатурой на маленьких экранах контент без
+          // прокрутки переполнялся — скроллируемый диалог
+          scrollable: true,
           title: const Text('Новый пароль'),
           content: Column(mainAxisSize: MainAxisSize.min, children: [
             const Text('Пароль шифрует заметки на этом устройстве. '
-                'Восстановить его невозможно — берегите его.'),
+                'Восстановить его невозможно.'),
             const SizedBox(height: 12),
             TextField(
               key: const Key('login-vault-pw1'),
               controller: pw1,
               obscureText: !show1,
-              decoration: field('Новый пароль', show1,
+              autofocus: true,
+              keyboardType: TextInputType.visiblePassword,
+              textInputAction: TextInputAction.next,
+              autofillHints: const [AutofillHints.newPassword],
+              decoration: field('Новый пароль (мин. 12 символов)', err1, show1,
                   () => setLocal(() => show1 = !show1)),
             ),
             const SizedBox(height: 12),
@@ -131,17 +152,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               key: const Key('login-vault-pw2'),
               controller: pw2,
               obscureText: !show2,
-              decoration: field('Подтверждение', show2,
+              keyboardType: TextInputType.visiblePassword,
+              textInputAction: TextInputAction.done,
+              decoration: field('Подтверждение', err2, show2,
                   () => setLocal(() => show2 = !show2)),
               onSubmitted: (_) => confirm(),
             ),
-            if (error.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(error,
-                    style: TextStyle(
-                        color: Theme.of(c).colorScheme.error)),
-              ),
           ]),
           actions: [
             TextButton(
@@ -175,14 +191,21 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       final dao = ref.read(daoProvider);
       final derive = widget.deriveMk ?? CryptoIsolate.mkFromPassword;
       final mk = await derive(email, password);
+      // рой I2: derive ≈ 10 с (Argon2) — длинная пауза, после неё ref трогать
+      // можно только убедившись, что экран жив (паттерн зафиксирован в D6)
+      if (!mounted) return;
       await dao.metaSet('email', email);
       await dao.metaSet('device_name', ref.read(settingsProvider).deviceName);
       await dao.metaSet('local_only', '1');
       await ref.read(mkSessionProvider).setMk(mk);
+      // рой M2: свежий MK обязан обновить биометрическую копию — иначе
+      // biometric_unlock вернёт ключ прежней учётки
+      if (await dao.metaGet('biometric_unlock') == '1') {
+        await ref.read(mkSessionProvider).storeBiometricMk(mk);
+      }
       ref.invalidate(localOnlyProvider);
       ref.read(emailProvider.notifier).state = email;
       AppLog.i('auth', 'локальное хранилище создано (пароль подтверждён)');
-      if (!mounted) return;
       ref.read(lockedProvider.notifier).state = false;
       Navigator.of(context).pushAndRemoveUntil(
           MaterialPageRoute(builder: (_) => const ShellScreen()), (_) => false);
@@ -195,6 +218,16 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   }
 
   Future<void> _submit() async {
+    // рой C1: Enter в поле пароля обязан идти через диалог подтверждения —
+    // иначе возрождается исходный баг (хранилище под неподтверждённым
+    // паролем на пустой базе)
+    if (_localOnly && !_hasLocalData) {
+      if (_email.text.trim().isEmpty) {
+        setState(() => _error = 'Сначала укажите email');
+        return;
+      }
+      return _createVaultDialog();
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -211,9 +244,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       final newUrl = _server.text.trim();
       final oldEmail = await dao.metaGet('email');
       final oldUrl = await dao.metaGet('server_url');
-      final hasLocal = (await dao.metaGet('cursor')) != null ||
-          (await dao.anyLocalRows());
-      if (hasLocal && (oldEmail != newEmail || oldUrl != newUrl)) {
+      final cursor = await dao.metaGet('cursor');
+      final hasLocal = cursor != null || (await dao.anyLocalRows());
+      // рой C2: локальное хранилище, созданное без сервера, не имеет
+      // server_url — «смена сервера» отсюда это переезд ЛОКАЛЬНОГО vault,
+      // а не вход под чужой базой: стирать его нельзя (обещание выхода из
+      // режима — «заметки загрузятся на сервер»). Привязка = server_url
+      // или курсор; ни того, ни другого нет → wipe-диалог не показываем.
+      final wasBound = oldUrl != null || cursor != null;
+      if (hasLocal && (oldEmail != newEmail || (wasBound && oldUrl != newUrl))) {
         if (!mounted) return;
         final ok = await showDialog<bool>(
           context: context,
@@ -365,10 +404,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 if (_localOnly && !_hasLocalData)
                   FilledButton(
                     key: const Key('login-create-vault'),
-                    // MK = f(email, пароль): без email создавать нечего
-                    onPressed: _busy || _email.text.trim().isEmpty
-                        ? null
-                        : _createVaultDialog,
+                    // рой I2: не глушимся без email — проверка по тапу
+                    // («Сначала укажите email»), кнопка живая всегда
+                    onPressed: _busy ? null : _createVaultDialog,
                     child: _busy
                         ? const SizedBox(
                             height: 18,
@@ -386,13 +424,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             child: CircularProgressIndicator(strokeWidth: 2))
                         : const Text('Войти'),
                   ),
-                // D6: «Забыли пароль?» -> wizard (.pnkit + words/codes)
-                TextButton(
-                  key: const Key('login-forgot-password'),
-                  onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => _recoverScreen())),
-                  child: const Text('Забыли пароль?'),
-                ),
+                // D6: «Забыли пароль?» -> wizard (.pnkit + words/codes).
+                // рой M10: в режиме создания хранилища восстанавливать нечего
+                if (!(_localOnly && !_hasLocalData))
+                  TextButton(
+                    key: const Key('login-forgot-password'),
+                    onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => _recoverScreen())),
+                    child: const Text('Забыли пароль?'),
+                  ),
                         ],
                       ),
                     ),
