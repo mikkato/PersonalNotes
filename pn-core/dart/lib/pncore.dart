@@ -15,3 +15,4 @@ export 'src/kit.dart';
 export 'src/ulid.dart' show ulid, nowIso;
 export 'src/sync.dart';
 export 'src/http_transport.dart';
+export 'src/disk.dart';
