@@ -83,7 +83,7 @@ class YandexDiskTransport implements core.DiskTransport {
       } catch (_) {}
     }
     if (resp.statusCode == 404 && notFoundIsNull) {
-      return (status: 404, json: const {});
+      return (status: 404, json: const <String, dynamic>{});
     }
     _check(resp.statusCode, json);
     return (status: resp.statusCode, json: json);
