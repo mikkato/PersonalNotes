@@ -1,0 +1,22 @@
+version: 2
+updates:
+  - package-ecosystem: uv
+    directories:
+      - "/server"
+      - "/mcp"
+      - "/pn-core/py"
+    schedule: {interval: weekly}
+  - package-ecosystem: npm
+    directory: "/pwa"
+    schedule: {interval: weekly}
+  - package-ecosystem: pub
+    directories:
+      - "/client"
+      - "/pn-core/dart"
+    schedule: {interval: weekly}
+  - package-ecosystem: gitsubmodule
+    directory: "/"
+    schedule: {interval: weekly}
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule: {interval: weekly}

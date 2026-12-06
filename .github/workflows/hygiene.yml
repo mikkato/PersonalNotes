@@ -1,0 +1,20 @@
+name: hygiene
+on: [push, pull_request]
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - name: U+2026 corruption + banned paths in diff
+        run: |
+          set -eo pipefail
+          # RE2026 C2: у pull_request события github.event.before пуст — BASE
+          # брали из base.sha PR (или before для push; иначе корневой коммит).
+          BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
+          git rev-parse -q --verify "$BASE^{commit}" >/dev/null || BASE=$(git rev-list --max-parents=0 HEAD)
+          git diff "$BASE"...HEAD -G$'\xe2\x80\xa6' -- '*.py' '*.ts' '*.dart' '*.yml' '*.yaml' '*.sh' '*.toml' '*.json' | grep '^+' && {
+            echo "U+2026 (ellipsis) found in code diff — classic masked-secret corruption class"; exit 1; } || true
+          git diff --name-only "$BASE"...HEAD | grep -E '\.dart_tool/|(^|/)build/|\.dll$|\.snapshot$|(^|/)\.env$' && {
+            echo "banned artifact paths committed"; exit 1; } || true
+          echo hygiene OK
