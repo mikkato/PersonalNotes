@@ -113,6 +113,16 @@ class DiskDriftStore {
   }
 
   Future<void> _upsert(core.DiskSyncClient c, core.LocalItem it) async {
+    // v1.9.2 (live-баг «заметка стала Без имени»): строка могла быть
+    // отредактирована ЛОКАЛЬНО уже после hydrate этого цикла (saveNote
+    // поднимает version). Слепой upsert устаревшей моделью затирал свежий
+    // текст и снимал dirty — правка погибала и в БД, и в контейнере.
+    // version монотонен: БД впереди модели ⇒ локальная правка mid-cycle,
+    // оставляем её — dirty-строка уйдёт в следующем цикле.
+    final cur = await (db.select(db.items)
+          ..where((t) => t.id.equals(it.id)))
+        .getSingleOrNull();
+    if (cur != null && cur.version > it.version) return;
     String text = '';
     Map meta = const {};
     try {

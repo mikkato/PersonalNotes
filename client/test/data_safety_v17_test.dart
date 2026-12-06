@@ -132,6 +132,47 @@ void main() {
     expect(row.dirty, isTrue);
   });
 
+  test('правка mid-cycle не затирается устаревшим снимком (v1.9.2)',
+      () async {
+    // live-баг: FAB-заметка синхронизируется пустой, текст из редактора
+    // прилетает в БД во время цикла, persist() перезаписывает её model-ю
+    // версии hydrate («Без имени»). Монотонная version должна защитить.
+    await session.setMk(_mk1);
+    final id = '01RC0000000000000000000001';
+    await dao.upsertDecrypted(
+        id: id,
+        kind: 'note',
+        envelopeB64: core.sealNote(id, _mk1, '', _meta('')),
+        openMeta: const {},
+        version: 1,
+        syncedVersion: 0,
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        dirty: true,
+        text: '',
+        meta: _meta(''));
+    final store = DiskDriftStore(db);
+    final c = core.DiskSyncClient(_mk1, 'dev', _SilentDisk());
+    await store.hydrate(c); // снимок ДО сохранения текста
+    // saveNote-путь оркестратора: локальная правка mid-cycle
+    await dao.upsertDecrypted(
+        id: id,
+        kind: 'note',
+        envelopeB64: core.sealNote(id, _mk1, 'важный текст', _meta('важный')),
+        openMeta: const {},
+        version: 2,
+        syncedVersion: 0,
+        updatedAt: '2026-01-01T00:00:01.000Z',
+        dirty: true,
+        text: 'важный текст',
+        meta: _meta('важный'));
+    await store.persist(c); // цикл дожимает устаревшую модель
+    final row =
+        await (db.select(db.items)..where((t) => t.id.equals(id))).getSingle();
+    final dec = core.unsealNote(id, _mk1, row.bodyEnvelopeB64);
+    expect(dec.text, 'важный текст');
+    expect(row.dirty, isTrue, reason: 'правка обязана дожить до след. цикла');
+  });
+
   test('wipe during in-flight sync does not resurrect the old snapshot',
       () async {
     await session.setMk(_mk1);
