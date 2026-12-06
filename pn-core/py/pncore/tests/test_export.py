@@ -217,6 +217,8 @@ def test_enex_roundtrip_and_golden(source, tmp_path):
     # golden: сверка с tests/data/golden.enex после нормализации таймстемпов
     # (now_iso недетерминирован; структура/title/tags/text/порядок — фиксированы)
     def norm(b: bytes) -> bytes:
+        # windows-checkout golden.enex приходит с CRLF (core.autocrlf)
+        b = b.replace(b"\r\n", b"\n")
         b = re.sub(rb'export-date="[^"]*"', b'export-date="X"', b)
         b = re.sub(rb"<created>[^<]*</created>", b"<created>X</created>", b)
         return re.sub(rb"<updated>[^<]*</updated>", b"<updated>X</updated>", b)
