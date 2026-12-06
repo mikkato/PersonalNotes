@@ -460,6 +460,10 @@ class SyncOrchestrator {
       };
     }
     await dao.metaSet('pn.tombstones', jsonEncode(tombs.values.toList()));
+    // v1.9.3: tombstone без meta_dirty не доезжал до Диска — idle-проверка
+    // ядра гасила push («нет dirty-строк»), и удалённое воскресало при
+    // следующей чистой установке/другом устройстве.
+    await dao.metaSet('pn.meta_dirty', '1');
     await dao.deleteItems(ids);
     scheduleSoon();
   }

@@ -66,6 +66,11 @@ class DiskDriftStore {
     c.remoteBaseHash = await dao.metaGet('pn.remote_base');
     c.remoteSnapshotId = await dao.metaGet('pn.remote_snap');
     c.counter = int.tryParse(await dao.metaGet('pn.counter') ?? '0') ?? 0;
+    // v1.9.3: tombstone из purgeLocal пишется в meta, а ядро живёт одну
+    // синхронизацию — флаг «есть неаккнутые meta-изменения» обязан
+    // переживать цикл, иначе idle-проверка гасит push и «Без имени»
+    // навсегда остаётся живым в контейнере (воскресает при чистой установке).
+    c.metaDirty = await dao.metaGet('pn.meta_dirty') == '1';
     final pending = await dao.metaGet('pn.pending_put');
     if (pending != null) {
       try {
@@ -181,6 +186,12 @@ class DiskDriftStore {
       // disk-sync state (meta JSON — see class doc on why this is fine)
       await dao.metaSet(
           'pn.tombstones', jsonEncode(c.tombstones.values.toList()));
+      // v1.9.3: переносим неаккнутые meta-изменения через рестарт клиента
+      if (c.metaDirty) {
+        await dao.metaSet('pn.meta_dirty', '1');
+      } else {
+        await dao.metaDelete('pn.meta_dirty');
+      }
       await dao.metaSet('pn.remote_base', c.remoteBaseHash ?? '');
       await dao.metaSet('pn.remote_snap', c.remoteSnapshotId ?? '');
       await dao.metaSet('pn.counter', '${c.counter}');
