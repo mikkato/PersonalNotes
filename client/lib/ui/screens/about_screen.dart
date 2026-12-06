@@ -287,8 +287,6 @@ class _AboutScreenState extends State<AboutScreen> {
           _linkRow('Домашняя страница / репозиторий',
               'github.com/mikkato/PersonalNotes',
               'https://github.com/mikkato/PersonalNotes'),
-          _linkRow('Сервер синхронизации', 'jin.mytolm.ru',
-              'https://jin.mytolm.ru'),
           const SizedBox(height: 24),
           Center(
             child: _installed

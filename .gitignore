@@ -6,7 +6,6 @@ data/
 staticfiles/
 *.sqlite3*
 keystore/
-server/litestream.yml
 client/windows/
 **/android/build/
 *.apk

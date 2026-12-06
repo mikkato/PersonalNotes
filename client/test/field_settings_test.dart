@@ -239,7 +239,7 @@ void main() {
 
   test('pingServer: 401 counts as reachable (auth needed), ms measured',
       () async {
-    final r = await pingServer('https://jin.mytolm.ru',
+    final r = await pingServer('https://cloud-api.yandex.net',
         client: _FakeHttpClient(status: 401));
     expect(r.status, 401);
     expect(r.ms, greaterThanOrEqualTo(0));
