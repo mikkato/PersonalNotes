@@ -93,13 +93,12 @@ void main() {
     session = MkSession(memStore: mem);
     auth = FakeAuth()..install();
     SharedPreferences.setMockInitialValues({});
-    await dao.metaSet('server_url', 'http://localhost');
-    await dao.metaSet('email', 'x@y.z');
+    await dao.metaSet('pn_account', 'default');
     container = ProviderContainer(overrides: [
       databaseProvider.overrideWithValue(db),
       mkSessionProvider.overrideWithValue(session),
     ]);
-    container.read(emailProvider.notifier).state = 'x@y.z';
+    container.read(accountProvider.notifier).state = 'default';
   });
   tearDown(() async {
     auth.dispose();
@@ -120,7 +119,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  // v1.2: Settings стал длиннее (тест соединения, импорт, переезд, зачистка)
+  // v1.2: Settings стал длиннее — биометрический tile загибается
   // — биометрический tile теперь загибается за нижний край ListView (ленивая
   // прокрутка): ensureVisible падает «No element», нужен scrollUntilVisible.
   Future<void> _revealBio(WidgetTester tester) => tester.scrollUntilVisible(
@@ -154,9 +153,9 @@ void main() {
     expect(args['localizedReason'], 'Личные заметки');
     expect(args['biometricOnly'], false);
     expect(args['stickyAuth'], true);
-    // password was NEVER typed and no /api/auth/login was attempted (offline
-    // path: nothing in accessTokenProvider, notes render from local DB only)
-    expect(container.read(accessTokenProvider), isNull);
+    // password was NEVER typed and the disk was never touched (offline path:
+    // notes render from the local drift DB only)
+    expect(await session.diskToken(), isNull);
   });
 
   testWidgets('auth denied => «Не вышло, используйте пароль», stay locked',

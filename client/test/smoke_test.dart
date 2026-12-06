@@ -73,23 +73,24 @@ void main() {
   });
   tearDown(() async => db.close());
 
-  testWidgets('app bootstraps to LoginScreen when no email configured',
+  testWidgets('app bootstraps to LoginScreen when no account configured',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(appScope(db));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.byType(LoginScreen), findsOneWidget);
-    expect(find.text('Email'), findsOneWidget);
-    expect(find.textContaining('Сервер'), findsOneWidget);
+    expect(find.byKey(const Key('login-account')), findsOneWidget);
+    expect(find.byKey(const Key('login-token')), findsOneWidget);
   });
 
-  testWidgets('login screen renders 3 inputs + submit button', (tester) async {
+  testWidgets('login screen renders account + token inputs + create button',
+      (tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(appScope(db));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.byType(TextField), findsNWidgets(3));
-    expect(find.widgetWithText(FilledButton, 'Войти'), findsOneWidget);
+    expect(find.byType(TextField), findsNWidgets(2));
+    expect(find.byKey(const Key('login-create-vault')), findsOneWidget);
   });
 
   testWidgets('list row renders decrypted title/pinned/tags via DAO',
@@ -98,8 +99,7 @@ void main() {
     await seedNote(dao, nid, 'Заметка про котов',
         tags: const ['pets'], pinned: true);
     SharedPreferences.setMockInitialValues({});
-    await dao.metaSet('server_url', 'http://localhost');
-    await dao.metaSet('email', 'x@y.z');
+    await dao.metaSet('pn_account', 'default');
     final container =
         ProviderContainer(overrides: [databaseProvider.overrideWithValue(db)]);
     addTearDown(container.dispose);
@@ -115,8 +115,7 @@ void main() {
   testWidgets('FTS search filters notes list (search field path)',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
-    await dao.metaSet('server_url', 'http://localhost');
-    await dao.metaSet('email', 'x@y.z');
+    await dao.metaSet('pn_account', 'default');
     await seedNote(dao, '01NOTE0000000000000000A1', 'яблоко красное');
     await seedNote(dao, '01NOTE0000000000000000A2', 'груша зелёная');
     final container =

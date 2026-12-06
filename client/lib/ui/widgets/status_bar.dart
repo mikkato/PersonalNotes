@@ -7,19 +7,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../state/providers.dart';
 import '../../sync/counting_transport.dart' show formatBytes;
 import '../../sync/orchestrator.dart';
-import '../../sync/ping.dart';
 
-/// v1.4.1: строка статуса внизу главного экрана —
-/// «N заметок · размер · статус синхронизации» + сфера доступности сервера:
-///  • зелёная — сервер отвечает;
-///  • красная — есть сеть, но сервер недоступен/ошибка синхронизации;
-///  • серая — сети нет вовсе (airplane mode).
-/// Пинг живой, но щадящий: при старте, на resume-возврате и каждые 2 мин;
-/// плюс мгновенная реакция на смену connectivity.
+/// v1.4.1 → disk revision: строка статуса внизу главного экрана —
+/// «N заметок · размер · статус синхронизации» + сфера «Диск»:
+///  • зелёная — последний цикл синка с Диском прошёл успешно;
+///  • красная — есть сеть, но ошибка синхронизации/диска;
+///  • серая — сети нет вовсе (airplane mode) либо ещё не было успешного
+///    цикла.
+/// Пингов нет: состояние Диска берётся из фазы SyncOrchestrator
+/// (последний успешный sync), Connectivity — только для airplane-серой.
 class SyncStatusBar extends ConsumerStatefulWidget {
-  const SyncStatusBar({super.key, this.ping = pingServer, this.connectivity});
-  final Future<({int ms, int status})> Function(String url, {String? token})
-      ping;
+  const SyncStatusBar({super.key, this.connectivity});
   /// инъектируемый connectivity (тесты); по умолчанию — плагин
   final Future<List<ConnectivityResult>> Function()? connectivity;
 
@@ -27,21 +25,18 @@ class SyncStatusBar extends ConsumerStatefulWidget {
   ConsumerState<SyncStatusBar> createState() => _SyncStatusBarState();
 }
 
-enum _Server { gray, green, red }
+enum _Disk { gray, green, red }
 
 class _SyncStatusBarState extends ConsumerState<SyncStatusBar>
     with WidgetsBindingObserver {
-  _Server _server = _Server.gray;
   StreamSubscription<List<ConnectivityResult>>? _sub;
-  Timer? _timer;
-  bool _lastWasNone = true;
+  bool _lastWasNone = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _startWatching();
-    _timer = Timer.periodic(const Duration(minutes: 2), (_) => _probe());
     _probe();
   }
 
@@ -50,12 +45,11 @@ class _SyncStatusBarState extends ConsumerState<SyncStatusBar>
     if (!mounted) return;
     try {
       _sub = Connectivity().onConnectivityChanged.listen((r) {
-        final none = r.isEmpty || r.every((e) => e == ConnectivityResult.none);
-        if (none) {
-          if (mounted) setState(() => _server = _Server.gray);
-        } else {
-          _probe();
-        }
+        if (!mounted) return;
+        setState(() {
+          _lastWasNone =
+              r.isEmpty || r.every((e) => e == ConnectivityResult.none);
+        });
       });
     } catch (_) {}
   }
@@ -64,7 +58,6 @@ class _SyncStatusBarState extends ConsumerState<SyncStatusBar>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _sub?.cancel();
-    _timer?.cancel();
     super.dispose();
   }
 
@@ -75,12 +68,6 @@ class _SyncStatusBarState extends ConsumerState<SyncStatusBar>
 
   Future<void> _probe() async {
     if (!mounted) return;
-    // v1.8.0: в локальном режиме не дёргаем сеть вообще (ни ping, ни
-    // connectivity-решение не нужно — фаза 'local' рисуется текстом)
-    if (await ref.read(daoProvider).metaGet('local_only') == '1') {
-      if (mounted) setState(() => _server = _Server.gray);
-      return;
-    }
     List<ConnectivityResult> conn = const [];
     try {
       conn = await (widget.connectivity ??
@@ -88,28 +75,9 @@ class _SyncStatusBarState extends ConsumerState<SyncStatusBar>
     } catch (_) {
       // нет плагина (тесты) — судим только по фазе синхронизации
     }
-    final none = conn.isNotEmpty && conn.every((e) => e == ConnectivityResult.none);
-    _lastWasNone = none;
-    if (none) {
-      if (mounted) setState(() => _server = _Server.gray);
-      return;
-    }
-    final sync = ref.read(syncStatusProvider).valueOrNull ??
-        const SyncStatus();
-    if (sync.phase == 'syncing') return; // не перекрашиваем посреди хода
-    try {
-      final stored = await ref.read(daoProvider).metaGet('server_url');
-      final url = (stored is String && stored.isNotEmpty)
-          ? stored
-          : ref.read(serverUrlProvider);
-      final token = ref.read(accessTokenProvider);
-      await widget.ping(url, token: token);
-      // дошёл HTTP-ответ (любой статус) = сервер жив; фаза error у
-      // синхронизатора при этом остаётся видна текстом в самой строке
-      if (mounted) setState(() => _server = _Server.green);
-    } catch (_) {
-      if (mounted) setState(() => _server = _Server.red);
-    }
+    final none =
+        conn.isNotEmpty && conn.every((e) => e == ConnectivityResult.none);
+    if (mounted) setState(() => _lastWasNone = none);
   }
 
   @override
@@ -119,29 +87,43 @@ class _SyncStatusBarState extends ConsumerState<SyncStatusBar>
     final bytes = ref.watch(notesProvider.select((s) => s.allBytes));
     final sync = ref.watch(syncStatusProvider).valueOrNull ??
         const SyncStatus();
-    // airplane mode перекрашивает сферу немедленно, даже между пингами
-    final server = _lastWasNone ? _Server.gray : _server;
+    // airplane mode перекрашивает сферу немедленно; локальный режим — серая
+    final localMode = sync.phase == 'local';
+    final _Disk disk;
+    if (_lastWasNone || localMode) {
+      disk = _Disk.gray;
+    } else if (sync.phase == 'error') {
+      // красная = ошибка синка/диска
+      disk = _Disk.red;
+    } else if (sync.lastSyncAt != null) {
+      // зелёная = был успешный цикл
+      disk = _Disk.green;
+    } else {
+      // ещё ни разу не синхронизировали
+      disk = _Disk.gray;
+    }
     // UI/UX Pro Max рой (v1.8.1): raw Colors.green/grey failed 3:1 non-text
     // on the light canvas (2.6–2.8:1). Semantic pairs per brightness; the
     // phase text next to the dot remains the non-color cue.
     final darkScheme = Theme.of(context).brightness == Brightness.dark;
-    final color = switch (server) {
-      _Server.green =>
+    final color = switch (disk) {
+      _Disk.green =>
         darkScheme ? const Color(0xFF4CAF50) : const Color(0xFF2E7D32),
-      _Server.red => cs.error,
-      _Server.gray => cs.onSurfaceVariant,
+      _Disk.red => cs.error,
+      _Disk.gray => cs.onSurfaceVariant,
     };
-    final tip = switch (server) {
-      _Server.green => 'сервер доступен',
-      _Server.red => 'сервер недоступен',
-      _Server.gray => 'нет сети',
+    final tip = switch (disk) {
+      _Disk.green => sync.lastSyncAt == null
+          ? 'диск'
+          : 'диск: синк в ${_hhmm(sync.lastSyncAt!)}',
+      _Disk.red => 'диск: ошибка синхронизации',
+      _Disk.gray => _lastWasNone ? 'нет сети' : 'ещё не синхронизировано',
     };
     final phase = switch (sync.phase) {
       'syncing' => 'синхронизация…',
       'offline' => 'офлайн',
-      'local' => 'локальный режим — без сервера',
+      'local' => 'локальный режим — без диска',
       'error' => 'ошибка синхронизации',
-      'no-session' => 'нет сессии',
       _ => sync.dirtyCount > 0
           ? 'ждёт отправки: ${sync.dirtyCount}'
           : 'синхронизировано',
@@ -152,7 +134,7 @@ class _SyncStatusBarState extends ConsumerState<SyncStatusBar>
       child: SafeArea(
         top: false,
         child: InkWell(
-          onTap: _probe,
+          onTap: () => ref.read(orchestratorProvider).syncNow(),
           child: SizedBox(
             // UI/UX Pro Max рой: 44dp hit area (visual density unchanged —
             // text centers inside), 8dp grid instead of 7.
@@ -182,6 +164,12 @@ class _SyncStatusBarState extends ConsumerState<SyncStatusBar>
         ),
       ),
     );
+  }
+
+  static String _hhmm(DateTime t) {
+    final l = t.toLocal();
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${two(l.hour)}:${two(l.minute)}';
   }
 
   static String _plural(int n) {

@@ -1,14 +1,13 @@
-// v1.8.3: локальное хранилище «с нуля» — при активном чекбоксе
-// «Хранить локально» и пустом хранилище вместо «Войти» показывается
+// v1.8.3 → disk revision: настройка «с нуля» — аккаунт + OAuth-токен Диска +
 // «Создать пароль»; диалог Новый пароль/Подтверждение создаёт хранилище
-// (MK = email+пароль) и ведёт сразу в оболочку, минуя «Разблокировку».
+// (MK = account+пароль), пишет meta (pn_account/disk_file), сохраняет токен в
+// secure storage и ведёт сразу в оболочку, минуя «Разблокировку».
 library;
 
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,8 +17,8 @@ import 'package:personalnotes/crypto/session.dart';
 import 'package:personalnotes/db/dao.dart';
 import 'package:personalnotes/db/database.dart';
 import 'package:personalnotes/state/providers.dart';
-import 'package:personalnotes/sync/orchestrator.dart';
 import 'package:personalnotes/ui/screens/login_screen.dart';
+import 'package:personalnotes/ui/screens/unlock_screen.dart';
 import 'package:personalnotes/ui/shell.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqlite3/open.dart' as sqlite_open;
@@ -45,52 +44,27 @@ Map<String, dynamic> metaOf(String title) => {
       'trashedAt': null,
     };
 
-class _SilentTransport implements core.Transport {
-  @override
-  Future<core.Resp> request(String method, String path,
-      {Map<String, String>? headers,
-      Map<String, dynamic>? jsonBody,
-      Map<String, String>? query}) async {
-    if (path.startsWith('/api/sync/changes')) {
-      return core.Resp(200, {'changes': const [], 'nextCursor': 0});
-    }
-    return core.Resp(200, {});
-  }
-}
-
 void main() {
   _ensureSqliteLib();
   late AppDatabase db;
   late Dao dao;
+  late Map<String, String> mem;
   late MkSession session;
-  late SyncOrchestrator orch;
   late ProviderContainer container;
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     db = AppDatabase(NativeDatabase.memory());
     dao = Dao(db);
-    session = MkSession(memStore: {});
-    orch = SyncOrchestrator(
-      db: db,
-      session: session,
-      serverUrl: () async => 'http://test.local',
-      email: () async => 'x@y.z',
-      accessToken: () async => null,
-      onTokenExpired: () async {},
-      transportFactory: (_) => _SilentTransport(),
-      checkConnectivity: () async => const [ConnectivityResult.wifi],
-      connectivityChanges: () => const Stream.empty(),
-    );
+    mem = {};
+    session = MkSession(memStore: mem);
     container = ProviderContainer(overrides: [
       databaseProvider.overrideWithValue(db),
       mkSessionProvider.overrideWithValue(session),
-      orchestratorProvider.overrideWithValue(orch),
     ]);
   });
   tearDown(() async {
     container.dispose();
-    orch.dispose();
     await db.close();
   });
 
@@ -107,7 +81,7 @@ void main() {
       meta: metaOf(text));
 
   // «Argon2» под тестом — мгновенно и предсказуемо (инъекция deriveMk)
-  Future<Uint8List> fakeDerive(String email, String pw) async =>
+  Future<Uint8List> fakeDerive(String account, String pw) async =>
       Uint8List.fromList(List.generate(32, (i) => (i + pw.length) % 251));
 
   Future<void> pumpLogin(WidgetTester tester) => tester.pumpWidget(
@@ -122,40 +96,30 @@ void main() {
     }
   }
 
-  Future<void> checkLocal(WidgetTester tester) async {
-    await tester.tap(find.byKey(const Key('login-local-only')));
+  Future<void> giveToken(WidgetTester tester,
+      [String token = 'YANDEX-OAUTH-TOK']) async {
+    await tester.enterText(find.byKey(const Key('login-token')), token);
     await settle(tester);
   }
 
-  testWidgets('локальный режим + пустое хранилище: «Войти» → «Создать пароль»',
-      (tester) async {
+  testWidgets('пустое хранилище: кнопка «Создать пароль»; без токена — '
+      'ошибка у кнопки, диалог не нужен', (tester) async {
     await pumpLogin(tester);
     await settle(tester);
-    // без чекбокса — обычный вход
-    expect(find.widgetWithText(FilledButton, 'Войти'), findsOneWidget);
-    expect(find.byKey(const Key('login-create-vault')), findsNothing);
-
-    await checkLocal(tester);
     expect(find.byKey(const Key('login-create-vault')), findsOneWidget);
-    expect(find.widgetWithText(FilledButton, 'Войти'), findsNothing);
-  });
 
-  testWidgets('хранилище уже есть (строки в БД): остаётся «Войти»',
-      (tester) async {
-    await seed(dao, '01NOTE000000000000000000N1', 'существует');
-    await pumpLogin(tester);
-    await settle(tester);
-    await checkLocal(tester);
-    expect(find.byKey(const Key('login-create-vault')), findsNothing);
-    expect(find.widgetWithText(FilledButton, 'Войти'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('login-create-vault')));
+    await tester.pump();
+    expect(find.byKey(const Key('login-vault-dialog')), findsNothing);
+    expect(find.text('Вставьте OAuth-токен Яндекс.Диска'), findsOneWidget);
+    expect(session.mk, isNull);
   });
 
   testWidgets('диалог: несовпадение и короткий пароль — inline-ошибки, '
-      'хранилище не создаётся',      (tester) async {
+      'хранилище не создаётся', (tester) async {
     await pumpLogin(tester);
     await settle(tester);
-    await tester.enterText(find.byKey(const Key('login-email')), 'x@y.z');
-    await checkLocal(tester);
+    await giveToken(tester);
     await tester.tap(find.byKey(const Key('login-create-vault')));
     await tester.pump();
     expect(find.byKey(const Key('login-vault-dialog')), findsOneWidget);
@@ -179,17 +143,16 @@ void main() {
     await tester.pump();
     expect(find.text('Пароли не совпадают'), findsOneWidget);
     expect(session.mk, isNull);
-    expect(await dao.metaGet('local_only'), isNull);
+    expect(await dao.metaGet('pn_account'), isNull);
   });
 
-  testWidgets('подтверждение: MK выведен и сохранён, meta записаны, '
-      'переход сразу в оболочку', (tester) async {
+  testWidgets('подтверждение: MK выведен и сохранён, meta + disk-токен '
+      'записаны, переход сразу в оболочку', (tester) async {
     await pumpLogin(tester);
     await settle(tester);
 
-    // email обязателен — MK = f(email, пароль)
-    await tester.enterText(find.byKey(const Key('login-email')), 'x@y.z');
-    await checkLocal(tester);
+    await tester.enterText(find.byKey(const Key('login-account')), 'x@y.z');
+    await giveToken(tester);
     await tester.tap(find.byKey(const Key('login-create-vault')));
     await tester.pump();
     await tester.enterText(
@@ -202,35 +165,20 @@ void main() {
     }
 
     expect(session.mk, isNotNull); // ключ в сессии (и в secure storage)
-    expect(await dao.metaGet('email'), 'x@y.z');
-    expect(await dao.metaGet('local_only'), '1');
+    expect(await dao.metaGet('pn_account'), 'x@y.z');
+    expect(await dao.metaGet('disk_file'), isNotNull);
+    expect(mem['pn.disk_token'], 'YANDEX-OAUTH-TOK');
+    expect(mem['pn.mkHex'], isNotNull);
     expect(find.byType(ShellScreen), findsOneWidget);
     expect(find.byType(LoginScreen), findsNothing);
   });
 
-  testWidgets('без email создание запрещено (ошибка у кнопки, диалог не нужен)',
-      (tester) async {
-    await pumpLogin(tester);
-    await settle(tester);
-    await checkLocal(tester);
-    await tester.tap(find.byKey(const Key('login-create-vault')));
-    await tester.pump();
-    // рой I2: неактивная кнопка без объяснения — теперь проверка по тапу
-    expect(find.byKey(const Key('login-vault-dialog')), findsNothing);
-    expect(find.text('Сначала укажите email'), findsOneWidget);
-    expect(session.mk, isNull);
-  });
-
-  testWidgets('рой C1: Enter в поле пароля в режиме создания ведёт в диалог, '
+  testWidgets('рой C1: Enter в поле токена в режиме создания ведёт в диалог, '
       'а не на «Разблокировку»', (tester) async {
     await pumpLogin(tester);
     await settle(tester);
-    await tester.enterText(find.byKey(const Key('login-email')), 'x@y.z');
-    await checkLocal(tester);
-    // фокус в поле пароля login-формы + Enter → _submit обязан перенаправить
-    await tester.tap(find.byKey(const Key('login-email'))); // снять фокус email
-    await settle(tester);
-    await tester.enterText(find.widgetWithText(TextField, 'Пароль'), 'чтоугодно');
+    await tester.enterText(
+        find.byKey(const Key('login-token')), 'YANDEX-OAUTH-TOK');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     for (var i = 0; i < 6; i++) {
       await tester.pump(const Duration(milliseconds: 50));
@@ -238,34 +186,38 @@ void main() {
     expect(find.byKey(const Key('login-vault-dialog')), findsOneWidget);
   });
 
-  testWidgets('рой C2: локальный vault без server_url/cursor — вход на '
-      'сервер НЕ показывает wipe-диалог «Смена аккаунта»', (tester) async {
-    // состояние после «Создать пароль» + выхода из режима: строки есть,
-    // email есть, server_url и cursor — нет
+  testWidgets('локальные данные без account (legacy-переезд): кнопка '
+      '«Продолжить (разблокировка)» ведёт на UnlockScreen', (tester) async {
     await seed(dao, '01NOTE000000000000000000N1', 'локальная');
-    await dao.metaSet('email', 'x@y.z');
     await pumpLogin(tester);
     await settle(tester);
-    await tester.enterText(
-        find.widgetWithText(TextField, 'Сервер (https://…)'), 'https://srv.test');
-    await tester.enterText(find.byKey(const Key('login-email')), 'x@y.z');
-    await tester.enterText(find.widgetWithText(TextField, 'Пароль'), 'пароль');
-    await tester.tap(find.widgetWithText(FilledButton, 'Войти'));
-    await settle(tester);
-    expect(find.byKey(const Key('login-switch-account')), findsNothing);
+    // ждём post-frame проверки наличия данных
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.byKey(const Key('login-unlock')), findsOneWidget);
+    expect(find.byKey(const Key('login-create-vault')), findsNothing);
+
+    await giveToken(tester);
+    await tester.tap(find.byKey(const Key('login-unlock')));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.byType(UnlockScreen), findsOneWidget);
+    expect(await dao.metaGet('pn_account'), 'default');
+    expect(mem['pn.disk_token'], 'YANDEX-OAUTH-TOK');
   });
 
   testWidgets('отмена в диалоге ничего не создаёт', (tester) async {
     await pumpLogin(tester);
     await settle(tester);
-    await tester.enterText(find.byKey(const Key('login-email')), 'x@y.z');
-    await checkLocal(tester);
+    await giveToken(tester);
     await tester.tap(find.byKey(const Key('login-create-vault')));
     await tester.pump();
     await tester.tap(find.byKey(const Key('login-vault-cancel')));
     await settle(tester);
     expect(find.byType(LoginScreen), findsOneWidget);
     expect(session.mk, isNull);
-    expect(await dao.metaGet('local_only'), isNull);
+    expect(await dao.metaGet('pn_account'), isNull);
   });
 }

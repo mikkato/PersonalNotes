@@ -1,4 +1,4 @@
-// v1.8.2: переключение локального режима из настроек — включение тумблером,
+// v1.8.2 (disk revision): переключение локального режима из настроек —
 // выход с подтверждением и возвратом на стартовый экран настройки (LoginScreen),
 // баннер «локальный режим» на 5 секунд при запуске оболочкой.
 library;
@@ -11,6 +11,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:pncore/pncore.dart' as core;
 import 'package:personalnotes/crypto/session.dart';
 import 'package:personalnotes/db/dao.dart';
@@ -32,17 +33,18 @@ void _ensureSqliteLib() {
   }
 }
 
-class _SilentTransport implements core.Transport {
+class _SilentDisk implements core.DiskTransport {
+  Uint8List? data;
   @override
-  Future<core.Resp> request(String method, String path,
-      {Map<String, String>? headers,
-      Map<String, dynamic>? jsonBody,
-      Map<String, String>? query}) async {
-    if (path.startsWith('/api/sync/changes')) {
-      return core.Resp(200, {'changes': const [], 'nextCursor': 0});
-    }
-    return core.Resp(200, {});
+  Future<Uint8List?> get() async => data;
+  @override
+  Future<void> put(Uint8List d) async {
+    data = d;
   }
+
+  @override
+  Future<String?> sha() async =>
+      data == null ? null : sha256.convert(data!).toString();
 }
 
 void main() {
@@ -61,11 +63,9 @@ void main() {
     orch = SyncOrchestrator(
       db: db,
       session: session,
-      serverUrl: () async => 'http://test.local',
-      email: () async => 'x@y.z',
-      accessToken: () async => null,
+      diskToken: () async => null,
       onTokenExpired: () async {},
-      transportFactory: (_) => _SilentTransport(),
+      transportFactory: (t, p) => _SilentDisk(),
       checkConnectivity: () async => const [ConnectivityResult.wifi],
       connectivityChanges: () => const Stream.empty(),
     );
@@ -129,8 +129,6 @@ void main() {
   testWidgets('выход из локального режима: подтверждение, meta снят, '
       'возврат на стартовый экран настройки', (tester) async {
     await dao.metaSet('local_only', '1');
-    await dao.metaSet('email', 'x@y.z');
-    await dao.metaSet('server_url', 'http://test.local');
     await pumpTree(tester, const SettingsScreen());
     await settle(tester);
     await tester.pump(const Duration(milliseconds: 200));
@@ -146,12 +144,11 @@ void main() {
     }
 
     expect(await dao.metaGet('local_only'), isNull);
-    // стартовое настроечное окно: поля сервера/email и кнопка входа
+    // стартовое настроечное окно: аккаунт + токен диска + «Создать пароль»
     expect(find.byType(LoginScreen), findsOneWidget);
-    expect(find.widgetWithText(FilledButton, 'Войти'), findsOneWidget);
-    // MK и токен не переживают выход
+    expect(find.byKey(const Key('login-create-vault')), findsOneWidget);
+    // MK не переживает выход из режима
     expect(session.mk, isNull);
-    expect(container.read(accessTokenProvider), isNull);
   });
 
   testWidgets('выход: отмена в диалоге ничего не меняет и не уводит с экрана',

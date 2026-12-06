@@ -88,7 +88,7 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
     await togglePin(ref, n);
   }
 
-  /// v1.6.1: pull-to-refresh = полная синхронизация с сервером (push→pull)
+  /// v1.6.1: pull-to-refresh = полный цикл синхронизации с Диском (pull→push)
   /// + перечиток локальной БД. syncNow() ждёт окончания цикла (мьютекс),
   /// поэтому индикатор скрывается только по-настоящему после синхронизации.
   Future<void> _syncAndRefresh() async {
@@ -269,7 +269,7 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
                       title: 'Заметок пока нет',
                       subtitle: 'Создайте первую заметку кнопкой внизу справа'))
               // SlidableAutoCloseBehavior: one open swipe at a time (FROZEN §2.2)
-              // v1.6.1: «потянуть вниз» = синхронизация с сервером + локальной БД
+              // v1.6.1: «потянуть вниз» = синхронизация с Диском + локальной БД
               : SlidableAutoCloseBehavior(
               child: RefreshIndicator(
                 key: const Key('notes-refresh'),

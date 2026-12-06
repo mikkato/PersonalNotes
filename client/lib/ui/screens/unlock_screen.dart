@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,16 +10,14 @@ import '../../crypto/biometric_unlock.dart';
 import '../../crypto/kit.dart';
 import '../../crypto/rekey.dart';
 import '../../crypto/session.dart';
-import '../../state/api_provider.dart';
 import '../../state/providers.dart';
 import '../../util/applog.dart';
-import '../recover_flow.dart';
 import '../shell.dart';
 import '../user_error.dart';
 import 'kit_screen.dart';
 
-/// Unlock: password → mkFromPassword in isolate (compute), spinner
-/// «Это займёт ~10 секунд» (design D3/§6).
+/// Unlock: password → mkFromPassword(account, password) in isolate (compute),
+/// spinner «Это займёт ~10 секунд» (design D3/§6).
 class UnlockScreen extends ConsumerStatefulWidget {
   const UnlockScreen({super.key, this.autoChallenge = true});
 
@@ -36,9 +35,6 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
   bool _showPw = false;
   String? _error;
   late final AnimationController _shake;
-  // UX-3: «Забыли пароль?» needs the stored server url (same source as
-  // _maybeShowKitScreen reads).
-  String? _serverUrl;
 
   @override
   void initState() {
@@ -46,9 +42,6 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
     _shake = AnimationController(
         vsync: this, duration: const Duration(milliseconds: 300))
       ..value = 1; // иначе FadeTransition стартует с opacity 0 — форма невидима
-    ref.read(daoProvider).metaGet('server_url').then((v) {
-      if (mounted && v is String && v.isNotEmpty) _serverUrl = v;
-    });
     // v1.3: включённая биометрия = при старте СРАЗУ просим палец/PIN (без
     // тапа по кнопке). Отказ/ошибка — остаёмся на форме с паролем (он и так
     // под кнопкой). Только Android: на тест-хостах плагина нет, а авточеллендж
@@ -80,14 +73,13 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
   }
 
   Future<void> _unlock() async {
-    final email = ref.read(emailProvider);
-    if (email == null) return;
+    final account = ref.read(accountProvider) ?? 'default';
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final mk = await CryptoIsolate.mkFromPassword(email, _pw.text);
+      final mk = await CryptoIsolate.mkFromPassword(account, _pw.text);
       // v1.7.9 (данные-безопасность, C1): хранимый pn.mk открывает заметки,
       // а кандидат — нет: это опечатка в пароле. Не записываем — иначе
       // единственный рабочий ключ перезаписывается мусором и весь список
@@ -128,21 +120,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       if (await ref.read(daoProvider).metaGet('biometric_unlock') == '1') {
         await ref.read(mkSessionProvider).storeBiometricMk(mk);
       }
-      // BLOCKER-1: re-issue access/refresh on every unlock (server checks pw;
-      // the same MK derivation proves it). Refresh lives in secure storage.
-      // v1.8.0: в локальном режиме сервер не трогаем вообще — иначе креды
-      // ушли бы на произвольный сохранённый URL, а режим обещает ноль трафика.
-      if (await ref.read(daoProvider).metaGet('local_only') != '1') {
-        try {
-          final stored = await ref.read(daoProvider).metaGet('server_url');
-          final url = stored is String ? stored : ref.read(serverUrlProvider);
-          await mountAuth(ref, url, email, _pw.text,
-              ref.read(settingsProvider).deviceName);
-        } catch (_) {
-          // offline unlock still works; orchestrator rotates refresh on demand
-        }
-      }
-      await _finishUnlock(email);
+      await _finishUnlock();
     } catch (e) {
       AppLog.i('unlock', 'пароль не подошёл');
       _shake.forward(from: 0);
@@ -185,7 +163,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
         // v1.7.1: байты biometric-копии пропали (keystore инвалидирован —
         // новая биометрия/сброс). НЕ сносим opt-in молча: просим челлендж
         // ещё раз и перезаряжаем копию (ниже), чтобы пользователь не
-        /// скатывался к паролю навсегда.
+        // скатывался к паролю навсегда.
         AppLog.i('unlock', 'mk_unlock пуст — перезаряд после челленджа');
         if (await session.restore()) {
           final fresh = session.mk;
@@ -204,9 +182,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       }
       await session.setMk(mk);
       AppLog.i('unlock', 'разблокировка пальцем/PIN — успех');
-      final email = ref.read(emailProvider);
-      if (email == null) return;
-      await _finishUnlock(email, biometric: true);
+      await _finishUnlock(biometric: true);
     } catch (e) {
       AppLog.i('unlock', 'палец/PIN не прошёл — нужен пароль');
       _shake.forward(from: 0);
@@ -217,9 +193,9 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
   }
 
   /// Shared post-unlock flow: notes refresh → locked=false → Shell → bg sync
-  /// (+ first-unlock kit offer on the password path only — the biometric
+  /// (+ local Recovery Kit offer on the password path only — the biometric
   /// path never re-derives from the password, so kit nagging stays on pw).
-  Future<void> _finishUnlock(String email, {bool biometric = false}) async {
+  Future<void> _finishUnlock({bool biometric = false}) async {
     AppLog.i('unlock',
         biometric ? 'сессия открыта (биометрия)' : 'сессия открыта (пароль)');
     if (!mounted) return;
@@ -230,49 +206,41 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
         MaterialPageRoute(builder: (_) => const ShellScreen()), (_) => false);
     // kick a background sync after unlock
     ref.read(orchestratorProvider).syncNow();
-    // D6 deterministic trigger: first unlock + server says kit missing →
-    // Recovery Kit wizard (only on an explicit created:false response;
-    // network errors must NOT nag).
-    if (!biometric) unawaited(_maybeShowKitScreen(email));
+    // Server-less trigger: no local kit yet (meta flag) → Recovery Kit
+    // wizard on the password path only.
+    if (!biometric) unawaited(_maybeShowKitScreen());
   }
 
-  Future<void> _maybeShowKitScreen(String email) async {
+  Future<void> _maybeShowKitScreen() async {
     try {
       final dao = ref.read(daoProvider);
-      // v1.8.0: локальный режим — kit-статус у сервера не спрашиваем
+      // локальный режим — никуда не пишем, kit-навязывание не нужно
       if (await dao.metaGet('local_only') == '1') return;
-      final stored = await dao.metaGet('server_url');
-      final url = stored is String && stored.isNotEmpty
-          ? stored
-          : ref.read(serverUrlProvider);
-      final status = await kitStatus(ref, url, email);
-      if (status.created || !mounted) return;
-      // D6: capture MK + session NOW — this screen is removed from the tree
-      // right after unlock; touching `ref` from KitScreen callbacks later
-      // throws "Cannot use ref after the widget was disposed".
+      // триггер = нет локального .pnkit (флаг ставится при подтверждении)
+      if (await dao.metaGet('pn.kit_created') == '1') return;
       final mk = ref.read(mkSessionProvider).mk;
       if (mk == null) return;
-      final api = ref.read(apiClientProvider);
+      final account = ref.read(accountProvider) ?? 'default';
+      // D6: capture MK now — this screen is removed from the tree right
+      // after unlock; touching `ref` from KitScreen callbacks later throws
+      // "Cannot use ref after the widget was disposed".
       Navigator.of(context).push(MaterialPageRoute(
           builder: (_) => KitScreen(
-                email: email,
-                generate: (e) => generateClientKit(e, mk),
+                account: account,
+                generate: (a) => generateClientKit(a, mk),
                 exportFile: (bytes) async {
                   await exportKitFile(bytes);
                 },
                 onConfirmed: (kit) async {
-                  // D3: server truth for the badge + recovery is kit_fp —
-                  // publish it now (PUT /api/auth/kit also stamps created_at).
+                  // флаг «kit создан» — локальная истина, больше не nagging
                   try {
-                    await api.kitRotate(kit.kitFpHex);
-                  } catch (_) {
-                    // offline: kit stays local; next unlock re-offers upload
-                    // via Settings (out of v1 scope) — codes were shown once.
-                  }
+                    await dao.metaSet('pn.kit_created', '1');
+                  } catch (_) {}
                 },
               )));
-    } catch (_) {
-      // kit-status unreachable — silent (no nagging on transport errors)
+    } catch (e) {
+      // meta unreachable — silent (no nagging on errors)
+      AppLog.i('unlock', 'kit-offer пропущен: $e');
     }
   }
 
@@ -366,22 +334,6 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
                                     CircularProgressIndicator(strokeWidth: 2))
                             : const Text('Разблокировать'),
                       ),
-                      if (!_busy) ...[
-                        // UX-3: no dead-end — recovery entry from the unlock
-                        // gate too (same wizard as login_screen).
-                        TextButton(
-                          key: const Key('unlock-forgot-password'),
-                          onPressed: () => Navigator.of(context).push(
-                              MaterialPageRoute(
-                                  builder: (_) => recoverFlow(ref,
-                                      serverUrl: () => _serverUrl ??
-                                          ref.read(serverUrlProvider),
-                                      email: ref.read(emailProvider),
-                                      onDone: () =>
-                                          Navigator.of(context).pop()))),
-                          child: const Text('Забыли пароль?'),
-                        ),
-                      ],
                     ],
                   ),
                 ),

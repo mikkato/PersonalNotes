@@ -14,16 +14,25 @@ import 'package:dio/dio.dart';
 import 'package:pncore/pncore.dart' as core;
 
 import '../crypto/biometric_unlock.dart';
+import '../sync/yadisk_transport.dart';
 
-const String kNetworkError = 'Сервер недоступен, проверьте сеть';
-const String kAuthError = 'Неверный email или пароль';
+const String kNetworkError = 'Диск недоступен, проверьте сеть';
+const String kAuthError = 'Неверный аккаунт или пароль';
 const String kRateLimited = 'Слишком много попыток, подождите';
-const String kSessionExpired = 'Сессия истекла, разблокируйте заново';
+const String kSessionExpired = 'Токен Яндекс.Диска недействителен — обновите его в настройках';
 const String kGenericError = 'Не получилось, попробуйте ещё раз';
 const String kBiometricFailed = 'Не вышло, используйте пароль';
 
 String userError(Object e) {
   if (e is BiometricAuthFailed) return kBiometricFailed;
+  // disk transport errors first — they are the app's real failure modes
+  if (e is DiskAuthError) return kSessionExpired;
+  if (e is DiskApiError) {
+    if (e.statusCode == 429) return kRateLimited;
+    if (e.statusCode == 401 || e.statusCode == 403) return kSessionExpired;
+    return kGenericError;
+  }
+  if (e is core.TransportError) return kNetworkError;
   if (e is DioException) {
     switch (e.type) {
       case DioExceptionType.connectionError:

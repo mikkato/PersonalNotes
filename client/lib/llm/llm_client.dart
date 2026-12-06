@@ -30,7 +30,7 @@ typedef LlmSend = Future<LlmReply> Function(
     required List<Map<String, String>> messages});
 
 /// OpenAI-совместимый клиент. Отдельный Dio-экземпляр: интерцептор
-/// ApiClient (refresh-токены заметочного сервера) сюда попасть не должен.
+/// Ключ шифрования заметок (MK / refresh-токены) сюда попасть не должен.
 /// В AppLog — только факт вызова и тип ошибки; тело запроса (текст заметки)
 /// и ключ не логируются никогда.
 class LlmClient {

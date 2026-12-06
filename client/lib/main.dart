@@ -117,7 +117,7 @@ class PersonalNotesApp extends ConsumerWidget {
   }
 }
 
-/// login if no email configured, unlock if MK missing, shell otherwise.
+/// login if no account configured, unlock if MK missing, shell otherwise.
 class RootGate extends ConsumerStatefulWidget {
   const RootGate({super.key});
 
@@ -155,40 +155,16 @@ class _RootGateState extends ConsumerState<RootGate>
 
   Future<String> _bootGate() async {
     final dao = ref.read(daoProvider);
-    final email = await dao.metaGet('email');
-    if (email == null) return 'login';
-    ref.read(emailProvider.notifier).state = email;
-    // v1.4.1: apiClientProvider (История/Revert) живёт на serverUrlProvider —
-    // без этого bootstrap он навсегда видел заглушку notes.example.com и
-    // страница Истории кричала «сервер недоступен».
-    final storedUrl = await dao.metaGet('server_url');
-    if (storedUrl is String && storedUrl.isNotEmpty) {
-      ref.read(serverUrlProvider.notifier).state = storedUrl;
-    }
-    final session = ref.read(mkSessionProvider);
-    final restored = await session.restore();
-    if (restored) {
-      // BLOCKER-1: boot refresh — if a refresh token is in secure storage but
-      // no (live) access, rotate via POST /api/auth/refresh before first sync.
-      // v1.8.0: локальный режим — сеть не трогаем (токенов там всё равно нет).
-      try {
-        if (await dao.metaGet('local_only') != '1') {
-          final url = await dao.metaGet('server_url');
-          if (url != null) {
-            final t = await session.ensureAccessToken(url, httpPostJson,
-                current: ref.read(accessTokenProvider));
-            if (t != null) ref.read(accessTokenProvider.notifier).state = t;
-          }
-        }
-      } catch (_) {
-        // offline boot: orchestrator rotates on demand
-      }
-    }
-    // v1.2 «автоблокировка»: приложение заблокировано ВСЕГДА, кроме
+    final account = await dao.metaGet('pn_account');
+    if (account == null) return 'login';
+    ref.read(accountProvider.notifier).state = account;
+    // MK restore from secure storage — the gate itself stays on UnlockScreen
+    // (v1.2 «автоблокировка»): приложение заблокировано ВСЕГДА, кроме
     // разблокированной сессии — при каждом старте показываем UnlockScreen
-    // (пароль или палец/PIN). restore() выше по-прежнему поднимает MK для
+    // (пароль или палец/PIN). restore() ниже по-прежнему поднимает MK для
     // фоновых путей; UnlockScreen при наличии mk_unlock сразу предлагает
     // биометрию как основной путь.
+    await ref.read(mkSessionProvider).restore();
     return 'unlock';
   }
 

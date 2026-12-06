@@ -52,8 +52,8 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       ref.read(notesProvider.notifier).refresh();
       ref.read(orchestratorProvider).syncNow();
-      // v1.8.2: напоминание, что работа с сервером выключена, — 5 с при
-      // каждом запуске оболочки (после разблокировки)
+      // v1.8.2 → disk revision: напоминание, что синхронизация с Диском
+      // выключена, — 5 с при каждом запуске оболочки (после разблокировки)
       if (await ref.read(daoProvider).metaGet('local_only') == '1' &&
           mounted) {
         setState(() => _localBanner = true);
@@ -231,7 +231,7 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
           ],
         ),
         body: body,
-        // v1.4.1: строка статуса (заметки/вес/синхронизация/сфера сервера)
+        // v1.4.1: строка статуса (заметки/вес/синхронизация/сфера Диска)
         bottomNavigationBar: const SyncStatusBar(),
         floatingActionButton: _rail == 0
             ? FloatingActionButton(

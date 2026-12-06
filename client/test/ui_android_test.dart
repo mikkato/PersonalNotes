@@ -90,8 +90,7 @@ void main() {
 
   Future<void> pumpList(WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
-    await dao.metaSet('server_url', 'http://localhost');
-    await dao.metaSet('email', 'x@y.z');
+    await dao.metaSet('pn_account', 'default');
     await container.read(notesProvider.notifier).refresh();
     await tester.pumpWidget(UncontrolledProviderScope(
         container: container,

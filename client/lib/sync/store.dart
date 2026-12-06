@@ -5,36 +5,40 @@ import 'package:pncore/pncore.dart' as core;
 import '../db/database.dart';
 import '../db/dao.dart';
 
-/// Drift-backed store for pncore SyncClient (design §4, checklist 18):
-/// hydrate items/ghosts/cursor from SQLite at start, persist back after each
-/// sync phase. Dirty rows in DB *are* the outbox (`WHERE dirty=1 ORDER BY id`).
+/// Drift-backed store for the snapshot sync over ONE E2EE container on
+/// Yandex Disk (pncore DiskSyncClient): hydrate items/ghosts/tombstones/
+/// counter/pendingPut from SQLite at start, persist back after each sync
+/// cycle. Dirty rows in DB *are* the outbox (`WHERE dirty=1 ORDER BY id`).
 ///
-/// MAJOR-2: every item write goes through Dao.upsertDecrypted / Dao.deleteItem
-/// so the FTS5 index stays in sync — pull-applied notes must be findable.
-/// MINOR-2: ghosts no longer in the model (server tombstone/prune) are
-/// deleted locally in the same transaction.
-/// MINOR-3 (B3.3/B4): onPageCommitted commits cursor + touched items + ghosts
-/// in ONE drift transaction per page; pncore pull awaits it before the next
-/// page (cursor and items apply atomically — no crash-resurrect).
-class DriftSyncStore {
+/// MAJOR-2 (kept): every item write goes through Dao.upsertDecrypted /
+/// Dao.deleteItem so the FTS5 index stays in sync — pull-applied notes must
+/// be findable.
+/// MINOR-2 (kept): ghosts no longer in the model are deleted locally.
+///
+/// Disk-sync state that used to live in the server (cursor / journal) is now
+/// local meta: pn.remote_base (ciphertext sha), pn.remote_snap (snapshotId),
+/// pn.counter, pn.tombstones (JSON), pn.pending_put (JSON, crash-recovery
+/// ack). Atomicity of these individual meta keys is not critical: the
+/// authoritative "did our write land" check is remoteBaseHash/pendingPut.sha
+/// vs transport.sha() at the start of the next cycle.
+class DiskDriftStore {
   final AppDatabase db;
   final Dao dao;
-  DriftSyncStore(this.db) : dao = Dao(db);
+  DiskDriftStore(this.db) : dao = Dao(db);
 
-  /// ids touched since the last page commit (fed by ghostPersister; ghosts
-  /// are the authoritative "this changed" signal in pncore — every applied
-  /// change writes a ghost, tombstones call the persister with null).
+  /// ids touched since the last persist (fed by ghostPersister; ghosts are
+  /// the authoritative "this changed" signal — every applied change writes a
+  /// ghost, tombstones call the persister with null).
   final Set<String> _touched = {};
   final Set<String> _deleted = {};
 
-  /// v1.7: номер поколения локальной БД. wipe/markAllDirty поднимают его —
-  /// persist/commitPage синхронного цикла обязаны прерваться, иначе in-flight
-  /// sync воскресит «очищенную» базу старым снимком (гонка wipe vs sync).
+  /// v1.7: wipe/markAllDirty bump dbEpoch — an in-flight cycle persisting an
+  /// older snapshot must abort (wipe vs sync race).
   int _epoch = 0;
   Future<bool> _epochIntact() async =>
       (int.tryParse(await dao.metaGet('dbEpoch') ?? '0') ?? 0) == _epoch;
 
-  Future<void> hydrate(core.SyncClient c) async {
+  Future<void> hydrate(core.DiskSyncClient c) async {
     _epoch = int.tryParse(await dao.metaGet('dbEpoch') ?? '0') ?? 0;
     for (final r in await db.select(db.items).get()) {
       c.items[r.id] = core.LocalItem(
@@ -42,40 +46,49 @@ class DriftSyncStore {
           r.version, r.syncedVersion, r.updatedAt, r.dirty);
     }
     for (final g in await db.select(db.ghosts).get()) {
-      c.ghosts[g.id] = core.Ghost(
-          g.baseEnvelopeB64, jsonDecode(g.baseOpenMeta) as Map,
-          g.baseVersion, g.baseUpdatedAt);
+      // DiskSyncClient keeps a plain (envelope, openMeta, version) tuple;
+      // its ghost-updated side-map is session-scoped (fallback: item
+      // updatedAt), same as the py disk.py client after a restart.
+      c.ghosts[g.id] = (g.baseEnvelopeB64, jsonDecode(g.baseOpenMeta) as Map,
+          g.baseVersion);
     }
-    c.cursor = int.tryParse(await dao.metaGet('cursor') ?? '0') ?? 0;
+    final tombs = await dao.metaGet('pn.tombstones');
+    if (tombs != null) {
+      try {
+        for (final t in (jsonDecode(tombs) as List).cast<Map>()) {
+          c.tombstones[t['id'] as String] = Map.of(t);
+        }
+      } catch (_) {
+        // corrupt meta — rebuild from the next remote snapshot (fail-safe:
+        // worst case a very old delete re-appears, never data loss)
+      }
+    }
+    c.remoteBaseHash = await dao.metaGet('pn.remote_base');
+    c.remoteSnapshotId = await dao.metaGet('pn.remote_snap');
+    c.counter = int.tryParse(await dao.metaGet('pn.counter') ?? '0') ?? 0;
+    final pending = await dao.metaGet('pn.pending_put');
+    if (pending != null) {
+      try {
+        c.pendingPut = jsonDecode(pending) as Map<String, dynamic>;
+      } catch (_) {
+        c.pendingPut = null;
+      }
+    }
   }
 
-  /// Wire the crash-safety hooks (PERF B3.2/B3.3). Call after hydrate,
-  /// before sync().
-  void attach(core.SyncClient c) {
+  /// Wire the crash-safety hooks. Call after hydrate, before sync().
+  void attach(core.DiskSyncClient c) {
     c.ghostPersister = (id, ghost, updatedAt) {
       if (ghost == null) {
         _deleted.add(id);
       } else {
         _touched.add(id);
       }
-      // actual writes land in the page commit transaction (crash-atomic)
+      // actual writes land in persist() (one transaction)
     };
-    c.onPageCommitted = (cursor) => commitPage(c, cursor);
   }
 
-  /// MINOR-3: one transaction per page — items + ghosts + cursor.
-  Future<void> commitPage(core.SyncClient c, int cursor) =>
-      db.transaction(() async {
-        // v1.7: локальная база была вычищена/помечена параллельно — этот
-        // цикл оперирует устаревшим снимком, не пишем его.
-        if (!await _epochIntact()) return;
-        await _writeDiff(c);
-        await dao.metaSet('cursor', '$cursor');
-        _touched.clear();
-        _deleted.clear();
-      });
-
-  Future<void> _writeDiff(core.SyncClient c) async {
+  Future<void> _writeDiff(core.DiskSyncClient c) async {
     for (final id in _deleted) {
       await dao.deleteItem(id); // item + ghost + FTS row in one txn (dao)
     }
@@ -91,15 +104,15 @@ class DriftSyncStore {
         await db.into(db.ghosts).insertOnConflictUpdate(
             GhostsCompanion.insert(
                 id: id,
-                baseEnvelopeB64: g.envelope,
-                baseOpenMeta: jsonEncode(g.openMeta),
-                baseVersion: g.version,
-                baseUpdatedAt: g.updatedAt));
+                baseEnvelopeB64: g.$1,
+                baseOpenMeta: jsonEncode(g.$2),
+                baseVersion: g.$3,
+                baseUpdatedAt: it.updatedAt));
       }
     }
   }
 
-  Future<void> _upsert(core.SyncClient c, core.LocalItem it) async {
+  Future<void> _upsert(core.DiskSyncClient c, core.LocalItem it) async {
     String text = '';
     Map meta = const {};
     try {
@@ -122,20 +135,18 @@ class DriftSyncStore {
         meta: meta);
   }
 
-  /// Final persist after a full sync(): everything the model knows +
-  /// orphan cleanup (MINOR-2), in one transaction.
-  Future<void> persist(core.SyncClient c) async {
+  /// Persist the full model + sync state after a sync cycle (or a partial
+  /// mid-cycle failure), in one transaction.
+  Future<void> persist(core.DiskSyncClient c) async {
     await db.transaction(() async {
-      if (!await _epochIntact()) return; // v1.7: см. commitPage
-      // tombstoned rows (B5): gone from the model — drop item + ghost + FTS.
-      // v1.7.9 (C3): модель снята на hydrate в начале цикла — строки,
-      // созданные/изменённые ПОСЛЕ этого (dirty=1 в БД, их нет в c.items),
-      // ещё не отправлены: удалять их нельзя, иначе новая заметка гибнет до
-      // первого POST.
+      if (!await _epochIntact()) return; // wipe happened mid-cycle — abort
+      // v1.7.9 (C3): rows changed AFTER hydrate (dirty=1 in DB, absent from
+      // c.items) are not yet sent — deleting them would kill a new note
+      // before its first PUT.
       final dbRows = await db.select(db.items).get();
       for (final r in dbRows) {
         if (c.items.containsKey(r.id)) continue;
-        if (r.dirty) continue; // локальная правка/новое — ждёт своей отправки
+        if (r.dirty) continue; // local edit/new — waits for its own push
         await dao.deleteItem(r.id);
       }
       for (final it in c.items.values) {
@@ -145,19 +156,29 @@ class DriftSyncStore {
         await db.into(db.ghosts).insertOnConflictUpdate(
             GhostsCompanion.insert(
                 id: e.key,
-                baseEnvelopeB64: e.value.envelope,
-                baseOpenMeta: jsonEncode(e.value.openMeta),
-                baseVersion: e.value.version,
-                baseUpdatedAt: e.value.updatedAt));
+                baseEnvelopeB64: e.value.$1,
+                baseOpenMeta: jsonEncode(e.value.$2),
+                baseVersion: e.value.$3,
+                baseUpdatedAt: c.items[e.key]?.updatedAt ?? ''));
       }
-      // MINOR-2: ghosts absent from c.ghosts are server-pruned — remove them
+      // MINOR-2: ghosts absent from c.ghosts are pruned on the remote side
       final dbGhostIds = {
         for (final g in await db.select(db.ghosts).get()) g.id
       };
       for (final orphan in dbGhostIds.difference(c.ghosts.keys.toSet())) {
         await (db.delete(db.ghosts)..where((t) => t.id.equals(orphan))).go();
       }
-      await dao.metaSet('cursor', '${c.cursor}');
+      // disk-sync state (meta JSON — see class doc on why this is fine)
+      await dao.metaSet(
+          'pn.tombstones', jsonEncode(c.tombstones.values.toList()));
+      await dao.metaSet('pn.remote_base', c.remoteBaseHash ?? '');
+      await dao.metaSet('pn.remote_snap', c.remoteSnapshotId ?? '');
+      await dao.metaSet('pn.counter', '${c.counter}');
+      if (c.pendingPut != null) {
+        await dao.metaSet('pn.pending_put', jsonEncode(c.pendingPut));
+      } else {
+        await dao.metaDelete('pn.pending_put');
+      }
       _touched.clear();
       _deleted.clear();
     });

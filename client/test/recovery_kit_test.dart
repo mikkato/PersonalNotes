@@ -1,13 +1,11 @@
-/// Recovery Kit client tests (RECOVERY_KIT_DESIGN test-plan H flutter +~5):
+/// Recovery Kit client tests (RECOVERY_KIT_DESIGN test-plan H flutter;
+/// disk revision: kit is purely local — server recover/register sections
+/// removed):
 /// 1. kit.dart wrapper round-trip against the shared kit_vectors.json
 ///    (fixture read from ../pn-core/dart/test/fixtures via dart:io).
-/// 2. keycheck/hex/export helpers (golden bytes of the .pnkit from vectors).
+/// 2. hex/export helpers (golden bytes of the .pnkit from vectors).
 /// 3. KitScreen: banner before generation, 12 codes rendered, checkbox gate
 ///    blocks continue AND back-navigation (soft-warning dialog).
-/// 4. RecoverScreen: field validation (email/path/codes/words/password),
-///    mode switch, single opaque error text, success -> «восстановлен».
-/// 5. LoginScreen «Забыли пароль?» link opens RecoverScreen.
-/// 6. ApiClient.register sends the additive kitFp field.
 library;
 
 import 'dart:convert';
@@ -15,20 +13,14 @@ import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:dio/dio.dart';
-import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:personalnotes/api/client.dart';
+import 'package:pncore/pncore.dart' as core;
 import 'package:personalnotes/crypto/kit.dart';
 import 'package:personalnotes/db/database.dart';
 import 'package:personalnotes/state/providers.dart';
 import 'package:personalnotes/ui/screens/kit_screen.dart';
-import 'package:personalnotes/ui/screens/login_screen.dart';
-import 'package:file_picker/file_picker.dart';
-import 'package:personalnotes/ui/screens/recover_screen.dart';
-import 'package:personalnotes/ui/screens/unlock_screen.dart';
 import 'package:sqlite3/open.dart' as sqlite_open;
 
 void _ensureSqliteLib() {
@@ -118,8 +110,10 @@ void main() {
       final mk = await restoreMkFromFile(file, v['email'] as String,
           words: (v['words'] as List).cast<String>());
       expect(hexOf(mk), v['mkHex'], reason: v['id']);
-      // keycheck recomputed from MK reproduces the server kit_fp (Part D)
-      expect(hexOf(kitKeycheckOf(mk, v['email'] as String)), v['keycheckHex'],
+      // keycheck recomputed from MK reproduces the fixture kit_fp (Part D) —
+      // pncore kitKeycheck is the local identity of the kit (no server now)
+      expect(hexOf(core.kitKeycheck(mk, (v['email'] as String).toLowerCase())),
+          v['keycheckHex'],
           reason: v['id']);
     }
   }, timeout: const Timeout(Duration(minutes: 5)));
@@ -166,7 +160,7 @@ void main() {
                   onPressed: () => Navigator.of(inner).push(
                       MaterialPageRoute(
                           builder: (_) => KitScreen(
-                                email: 'a@example.com',
+                                account: 'default',
                                 generate: (_) async => fakeKit(),
                                 exportFile: (_) async => exported++,
                                 onConfirmed: (k) => confirmed = k,
@@ -210,196 +204,4 @@ void main() {
     expect(confirmed!.codes.length, 12);
   });
 
-  // ---------- 4: RecoverScreen validation + single error + success ----------
-
-  Future<void> pumpRecover(WidgetTester tester,
-      {Uint8List Function()? restore,
-      void Function()? onDone,
-      Uint8List? fileBytes}) async {
-    tallViewport(tester);
-    await tester.pumpWidget(wrap(RecoverScreen(
-      // MAJOR (UX-2): path field replaced by the system picker — inject a
-      // fake that returns the given bytes (default: a tiny dummy file).
-      pickFile: () async => PlatformFile(
-          name: 'k.pnkit',
-          size: (fileBytes ?? Uint8List(3)).length,
-          bytes: fileBytes ?? Uint8List(3)),
-      restore: (bytes, email, words, codes) async {
-        if (restore != null) return restore();
-        return Uint8List(32);
-      },
-      reset: (email, keycheck, password) async {},
-      onMkRestored: (_) {},
-      onDone: onDone ?? () {},
-    )));
-  }
-
-  testWidgets('RecoverScreen: field validation errors per D6',
-      (tester) async {
-    await pumpRecover(tester);
-    // empty submit -> email first
-    await tester.tap(find.byKey(Key('recover-submit')));
-    await tester.pump();
-    expect(find.text('Укажите корректный email'), findsOneWidget);
-    // bad email + path only
-    await tester.enterText(find.byKey(Key('recover-email')), 'nope');
-    await tester.tap(find.byKey(Key('recover-submit')));
-    await tester.pump();
-    expect(find.text('Укажите корректный email'), findsOneWidget);
-    await tester.enterText(find.byKey(Key('recover-email')), 'a@b.co');
-    await tester.tap(find.byKey(Key('recover-submit')));
-    await tester.pump();
-    expect(find.text('Выберите файл .pnkit'), findsOneWidget);
-    // file picked via the picker button, <4 codes
-    await tester.tap(find.byKey(Key('recover-file')));
-    await tester.pump();
-    await tester.enterText(find.byKey(Key('recover-code-0')), 'X');
-    await tester.tap(find.byKey(Key('recover-submit')));
-    await tester.pump();
-    expect(find.text('Нужно минимум 4 кода'), findsOneWidget);
-    // 4 codes, password too short (RegisterIn rule >=12)
-    for (var i = 1; i < 4; i++) {
-      await tester.enterText(find.byKey(Key('recover-code-$i')), 'X');
-    }
-    await tester.enterText(find.byKey(Key('recover-password')), 'short');
-    await tester.tap(find.byKey(Key('recover-submit')));
-    await tester.pump();
-    expect(find.text('Пароль: минимум 12 символов'), findsOneWidget);
-    // words mode: 32-word rule
-    await tester.tap(find.byKey(Key('recover-mode')));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(Key('recover-words')), 'abandon ability');
-    await tester.tap(find.byKey(Key('recover-submit')));
-    await tester.pump();
-    expect(find.textContaining('Нужно ровно 32 слова'), findsOneWidget);
-  });
-
-  testWidgets('RecoverScreen: crypto failure -> single no-oracle text',
-      (tester) async {
-    await pumpRecover(tester,
-        restore: () => throw StateError(kitRestoreError));
-    await tester.enterText(find.byKey(Key('recover-email')), 'a@b.co');
-    await tester.tap(find.byKey(Key('recover-file')));
-    await tester.pump();
-    for (var i = 0; i < 4; i++) {
-      await tester.enterText(find.byKey(Key('recover-code-$i')), 'X');
-    }
-    await tester.enterText(
-        find.byKey(Key('recover-password')), 'correct-horse-12');
-    // real dart:io file access needs the real event loop (runAsync pattern
-    // from fixes_test/ui_android_test — fake-async starves IO completions)
-    await tester.runAsync(() async {
-      await tester.tap(find.byKey(Key('recover-submit')));
-      for (var i = 0; i < 50; i++) {
-        await tester.pump(const Duration(milliseconds: 20));
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
-    });
-    // nonexistent path collapses to the same single formulation (D6)
-    expect(find.text('не удалось восстановить: проверьте файл и коды'),
-        findsOneWidget);
-  });
-
-  testWidgets('RecoverScreen: success -> «восстановлен», button to login',
-      (tester) async {
-    var done = 0;
-    // MAJOR (UX-2): real .pnkit read replaced by picker bytes (restore is
-    // faked here, content does not matter) — no dart:io round-trip needed.
-    await pumpRecover(tester, onDone: () => done++, fileBytes: Uint8List(80));
-    await tester.enterText(find.byKey(Key('recover-email')), 'a@b.co');
-    await tester.tap(find.byKey(Key('recover-mode')));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(Key('recover-words')),
-        List.filled(32, 'abandon').join(' '));
-    await tester.enterText(
-        find.byKey(Key('recover-password')), 'correct-horse-12');
-    await tester.tap(find.byKey(Key('recover-file')));
-    await tester.pump();
-    await tester.runAsync(() async {
-      await tester.tap(find.byKey(Key('recover-submit')));
-      for (var i = 0; i < 50; i++) {
-        await tester.pump(const Duration(milliseconds: 20));
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
-    });
-    expect(find.text('Доступ восстановлен, старые сессии отозваны.'),
-        findsOneWidget);
-    await tester.tap(find.byKey(Key('recover-to-login')));
-    expect(done, 1);
-  });
-
-  // ---------- 5: login link ----------
-
-  testWidgets('LoginScreen has «Забыли пароль?» opening RecoverScreen',
-      (tester) async {
-    tallViewport(tester);
-    final db = AppDatabase(NativeDatabase.memory());
-    addTearDown(db.close);
-    await tester.pumpWidget(ProviderScope(
-        overrides: [databaseProvider.overrideWithValue(db)],
-        child: const MaterialApp(home: LoginScreen())));
-    expect(find.byKey(Key('login-forgot-password')), findsOneWidget);
-    await tester.tap(find.byKey(Key('login-forgot-password')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(Key('recover-submit')), findsOneWidget);
-  });
-
-  // UX-3: the unlock gate must offer the same recovery entry (no dead-end).
-  testWidgets('UnlockScreen has «Забыли пароль?» opening RecoverScreen',
-      (tester) async {
-    tallViewport(tester);
-    final db = AppDatabase(NativeDatabase.memory());
-    addTearDown(db.close);
-    await tester.pumpWidget(ProviderScope(
-        overrides: [databaseProvider.overrideWithValue(db)],
-        child: const MaterialApp(home: UnlockScreen())));
-    await tester.pump();
-    expect(find.byKey(Key('unlock-forgot-password')), findsOneWidget);
-    await tester.tap(find.byKey(Key('unlock-forgot-password')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(Key('recover-submit')), findsOneWidget);
-  });
-
-  // ---------- 6: register payload carries kitFp ----------
-
-  test('ApiClient.register sends kitFp (additive) and omits when empty',
-      () async {
-    String? sent;
-    final client = ApiClient(
-        baseUrl: 'http://x',
-        accessToken: () async => null,
-        refreshToken: () async => null);
-    client.dio.httpClientAdapter = _CaptureAdapter((body) => sent = body);
-    await client.register(
-        inviteCode: 'I',
-        email: 'a@b.co',
-        password: 'p' * 12,
-        kitFp: 'ab' * 16);
-    expect(sent, isNotNull);
-    expect(jsonDecode(sent!)['kitFp'], 'ab' * 16);
-    sent = null;
-    await client.register(
-        inviteCode: 'I', email: 'a@b.co', password: 'p' * 12);
-    expect(jsonDecode(sent!).containsKey('kitFp'), isFalse);
-  });
-}
-
-/// Captures the JSON Dio's transformer already encoded; answers 201 JSON.
-class _CaptureAdapter implements HttpClientAdapter {
-  final void Function(String body) onReq;
-  _CaptureAdapter(this.onReq);
-
-  @override
-  Future<ResponseBody> fetch(RequestOptions options,
-      Stream<List<int>>? requestStream, Future<void>? cancelFuture) async {
-    final d = options.data;
-    onReq(d is String ? d : jsonEncode(d));
-    return ResponseBody.fromString('{"access":"a","refresh":"r"}', 201,
-        headers: {
-          Headers.contentTypeHeader: [Headers.jsonContentType]
-        });
-  }
-
-  @override
-  void close({bool force = false}) {}
 }

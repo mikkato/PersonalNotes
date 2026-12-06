@@ -19,7 +19,6 @@ import '../../strings.dart';
 import '../../util/note_format.dart';
 import '../widgets/tag_chips.dart';
 import '../llm_actions.dart';
-import 'history_screen.dart';
 
 /// v1.4.1: язык заметки = правила markdown + ЖИРНАЯ первая строка (название
 /// заметки до первого перевода строки). Реализовано языковым режимом
@@ -258,12 +257,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                       const SnackBar(content: Text('Скопировано')));
                 },
               ),
-              IconButton(
-                tooltip: 'История',
-                icon: const Icon(Icons.history),
-                onPressed: () => Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) => HistoryScreen(noteId: widget.noteId))),
-              ),
             ] else ...[
               IconButton(
                 key: const Key('preview-toggle'),
@@ -282,12 +275,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                       ? null
                       : () => _runLlm(),
                 ),
-              IconButton(
-                tooltip: 'История',
-                icon: const Icon(Icons.history),
-                onPressed: () => Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) => HistoryScreen(noteId: widget.noteId))),
-              ),
               IconButton(
                 tooltip: 'Сохранить',
                 icon: const Icon(Icons.save_outlined),

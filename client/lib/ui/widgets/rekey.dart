@@ -59,8 +59,8 @@ class _RekeyDialog extends ConsumerStatefulWidget {
 }
 
 class _RekeyDialogState extends ConsumerState<_RekeyDialog> {
-  late final TextEditingController _email =
-      TextEditingController(text: ref.read(emailProvider) ?? '');
+  late final TextEditingController _account =
+      TextEditingController(text: ref.read(accountProvider) ?? 'default');
   final _pw = TextEditingController();
   bool _busy = false;
   String? _error;
@@ -68,7 +68,7 @@ class _RekeyDialogState extends ConsumerState<_RekeyDialog> {
 
   @override
   void dispose() {
-    _email.dispose();
+    _account.dispose();
     _pw.dispose();
     super.dispose();
   }
@@ -81,7 +81,7 @@ class _RekeyDialogState extends ConsumerState<_RekeyDialog> {
     });
     try {
       final r = await ref.read(rekeyServiceProvider).rekey(
-          email: _email.text, password: _pw.text);
+          account: _account.text, password: _pw.text);
       if (!mounted) return;
       switch (r) {
         case RekeyResult.ok:
@@ -93,7 +93,7 @@ class _RekeyDialogState extends ConsumerState<_RekeyDialog> {
           setState(() {
             _busy = false;
             _error =
-                'Этот ключ не открыл ни одной заметки — проверьте почту и пароль';
+                'Этот ключ не открыл ни одной заметки — проверьте аккаунт и пароль';
           });
         case RekeyResult.noNotes:
           setState(() {
@@ -118,17 +118,16 @@ class _RekeyDialogState extends ConsumerState<_RekeyDialog> {
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Text('Введите почту и пароль аккаунта, которым были '
+          const Text('Введите аккаунт и пароль, которым были '
               'зашифрованы заметки. Ключ проверяется на самих заметках — '
               'неподходящий ключ ничего не меняет.',
               style: TextStyle(fontSize: 13)),
           const SizedBox(height: 12),
           TextField(
-            key: const Key('rekey-email'),
-            controller: _email,
+            key: const Key('rekey-account'),
+            controller: _account,
             enabled: !_busy,
-            keyboardType: TextInputType.emailAddress,
-            decoration: const InputDecoration(labelText: 'Почта'),
+            decoration: const InputDecoration(labelText: 'Аккаунт'),
           ),
           const SizedBox(height: 8),
           TextField(

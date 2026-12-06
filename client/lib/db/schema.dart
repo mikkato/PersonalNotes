@@ -28,7 +28,8 @@ class Ghosts extends Table {
   Set<Column> get primaryKey => {id};
 }
 
-/// key: cursor / device_name / server_url / email (tokens → secure storage)
+/// key: pn_account / device_name / disk_file / pn.counter / pn.remote_base …
+/// (token/MK → secure storage)
 class SyncMeta extends Table {
   TextColumn get key => text()();
   TextColumn get value => text()();

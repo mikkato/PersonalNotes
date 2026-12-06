@@ -8,6 +8,7 @@ import 'dart:ffi' as ffi;
 import 'dart:typed_data';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,7 +19,7 @@ import 'package:personalnotes/db/dao.dart';
 import 'package:personalnotes/db/database.dart';
 import 'package:personalnotes/state/providers.dart';
 import 'package:personalnotes/sync/orchestrator.dart';
-import 'package:personalnotes/sync/ping.dart';
+import 'package:personalnotes/sync/yadisk_transport.dart';
 import 'package:personalnotes/ui/screens/trash_screen.dart';
 import 'package:personalnotes/ui/shell.dart';
 import 'package:personalnotes/ui/widgets/status_bar.dart';
@@ -60,29 +61,29 @@ Future<void> seed(Dao dao, String id, String text,
         text: text,
         meta: metaOf(text, deleted: deleted));
 
-class _SilentTransport implements core.Transport {
+class _SilentDisk implements core.DiskTransport {
+  Uint8List? data;
   @override
-  Future<core.Resp> request(String method, String path,
-      {Map<String, String>? headers,
-      Map<String, dynamic>? jsonBody,
-      Map<String, String>? query}) async {
-    if (path.startsWith('/api/sync/changes')) {
-      return core.Resp(200, {'changes': const [], 'nextCursor': 0});
-    }
-    return core.Resp(200, {
-      'id': jsonBody?['id'] ?? 'x',
-      'version': 7,
-      'openMeta': jsonBody?['openMeta'] ?? {},
-      'updatedAt': '2026-03-01T00:00:00.000Z',
-    });
+  Future<Uint8List?> get() async => data;
+  @override
+  Future<void> put(Uint8List d) async {
+    data = d;
   }
+
+  @override
+  Future<String?> sha() async =>
+      data == null ? null : sha256.convert(data!).toString();
 }
 
-Future<({int ms, int status})> _pingOk(String url, {String? token}) async =>
-    (ms: 5, status: 200);
-
-Future<({int ms, int status})> _pingDown(String url, {String? token}) async =>
-    throw const SocketException('down');
+/// Диск отвечает 500 — ошибка API (не сеть) → фаза error → красная сфера.
+class _BrokenDisk implements core.DiskTransport {
+  @override
+  Future<Uint8List?> get() async => throw DiskApiError(500, 'boom');
+  @override
+  Future<void> put(Uint8List d) async {}
+  @override
+  Future<String?> sha() async => throw DiskApiError(500, 'boom');
+}
 
 Future<List<ConnectivityResult>> _wifi() async =>
     const [ConnectivityResult.wifi];
@@ -94,6 +95,7 @@ void main() {
   late Dao dao;
   late MkSession session;
   late SyncOrchestrator orch;
+  late _SilentDisk _disk;
   late ProviderContainer container;
 
   setUp(() async {
@@ -101,15 +103,14 @@ void main() {
     db = AppDatabase(NativeDatabase.memory());
     dao = Dao(db);
     session = MkSession(memStore: {});
+    _disk = _SilentDisk();
     await session.setMk(_mk);
     orch = SyncOrchestrator(
       db: db,
       session: session,
-      serverUrl: () async => 'http://test.local',
-      email: () async => 'x@y.z',
-      accessToken: () async => 'ACCESS-1',
+      diskToken: () async => 'DISK-TOK',
       onTokenExpired: () async {},
-      transportFactory: (_) => _SilentTransport(),
+      transportFactory: (t, p) => _disk,
       checkConnectivity: () async => const [ConnectivityResult.wifi],
       connectivityChanges: () => const Stream.empty(),
     );
@@ -171,25 +172,46 @@ void main() {
     await settle(tester);
   });
 
-  testWidgets('status bar: count, size, phase + green sphere on ping ok',
+  testWidgets('status bar: count, size, phase + green sphere after sync ok',
       (tester) async {
     await seed(dao, '01SB0000000000000000000S1', 'одна');
     await container.read(notesProvider.notifier).refresh();
-    await pumpTree(tester,
-        SyncStatusBar(ping: _pingOk, connectivity: _wifi));
+    await pumpTree(tester, SyncStatusBar(connectivity: _wifi));
+    await settle(tester);
+    // успешный цикл ПОСЛЕ подписки на статус (broadcast-стрим) → зелёная
+    await orch.syncNow();
     await settle(tester);
     expect(find.byKey(const Key('sync-status-bar')), findsOneWidget);
     expect(find.textContaining('1 заметка'), findsOneWidget);
     final icon = tester.widget<Icon>(find.byIcon(Icons.circle));
-    // v1.8.1 (UI/UX рой C2): семантический зелёный по brightnes (light —
+    // v1.8.1 (UI/UX рой C2): семантический зелёный по brightness (light —
     // #2E7D32, проходит 3:1 на белом canvas)
     expect(icon.color, const Color(0xFF2E7D32));
   });
 
-  testWidgets('status bar: red sphere when server unreachable',
-      (tester) async {
-    await pumpTree(tester,
-        SyncStatusBar(ping: _pingDown, connectivity: _wifi));
+  testWidgets('status bar: red sphere when disk sync failed', (tester) async {
+    // оркестратор с умирающим диском: ошибка цикла → красная сфера
+    final bad = SyncOrchestrator(
+      db: db,
+      session: session,
+      diskToken: () async => 'DISK-TOK',
+      onTokenExpired: () async {},
+      transportFactory: (t, p) => _BrokenDisk(),
+      checkConnectivity: () async => const [ConnectivityResult.wifi],
+      connectivityChanges: () => const Stream.empty(),
+    );
+    addTearDown(bad.dispose);
+    final c2 = ProviderContainer(overrides: [
+      databaseProvider.overrideWithValue(db),
+      mkSessionProvider.overrideWithValue(session),
+      orchestratorProvider.overrideWithValue(bad),
+    ]);
+    addTearDown(c2.dispose);
+    await tester.pumpWidget(UncontrolledProviderScope(
+        container: c2,
+        child: MaterialApp(home: SyncStatusBar(connectivity: _wifi))));
+    await settle(tester);
+    await bad.syncNow();
     await settle(tester);
     final icon = tester.widget<Icon>(find.byIcon(Icons.circle));
     // v1.8.1: red — это cs.error темы (light #C93B3B)
@@ -199,7 +221,6 @@ void main() {
 
   testWidgets('status bar: gray sphere in airplane mode', (tester) async {
     await pumpTree(tester, SyncStatusBar(
-        ping: _pingOk,
         connectivity: () async => const [ConnectivityResult.none]));
     await settle(tester);
     final icon = tester.widget<Icon>(find.byIcon(Icons.circle));
@@ -232,7 +253,7 @@ void main() {
     expect(find.byKey(const Key('notes-refresh')), findsOneWidget);
     final refresh = tester.widget<RefreshIndicator>(
         find.byKey(const Key('notes-refresh')));
-    // вызов onRefresh = синхронизация (SilentTransport отвечает 200) + refresh()
+    // вызов onRefresh = синхронизация (SilentDisk молчит 200) + refresh()
     await refresh.onRefresh();
     await settle(tester);
     // заметка на месте — локальная БД перечитана без ошибок

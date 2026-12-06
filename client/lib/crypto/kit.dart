@@ -6,9 +6,11 @@
 /// file only orchestrates: run heavy KDF work off the UI thread (compute,
 /// same pattern as CryptoIsolate), write the sealed file to a temp dir, and
 /// surface the design's single opaque error text on any failure.
+///
+/// Server-less revision: the kit is purely local — the .pnkit file + codes
+/// are the only recovery path (no server-side fingerprint bookkeeping).
 library;
 
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -29,7 +31,7 @@ class ClientKit {
   final Uint8List kitKey;
   final List<String> words;
   final List<String> codes; // formatted 14-14-14-14, exactly 12
-  final Uint8List keycheck; // 16B = kitFp sent to the server
+  final Uint8List keycheck; // 16B kit fingerprint (local identity of the kit)
   final Uint8List fileBytes; // sealed .pnkit payload
   const ClientKit(this.email, this.kitKey, this.words, this.codes,
       this.keycheck, this.fileBytes);
@@ -80,19 +82,6 @@ Future<Uint8List> restoreMkFromFile(
     throw StateError(kitRestoreError);
   }
 }
-
-/// Server `verifier` for a NEW password (D4 recovery-reset body):
-/// hex Argon2id(pw, SHA256("pn/v1|"+email)) — same recipe as pncore register.
-Uint8List _verifierJob((String, String) a) => core.argon2idRaw(
-    Uint8List.fromList(utf8.encode(a.$2)), core.kdfSalt(a.$1));
-
-Future<String> verifierHex(String email, String password) async =>
-    hex(await compute(_verifierJob, (email, password)));
-
-/// keycheck (16B kit_fp) recomputed from a restored MK (Part D) — the
-/// recovery-reset proof of MK possession.
-Uint8List kitKeycheckOf(Uint8List mk, String email) =>
-    core.kitKeycheck(mk, email);
 
 /// File name per D6: `pn-recovery-<ULID8>.pnkit`.
 String kitFileName() =>

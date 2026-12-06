@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pncore/pncore.dart' as core;
+import 'package:personalnotes/sync/yadisk_transport.dart';
 import 'package:personalnotes/ui/user_error.dart';
 
 void main() {
@@ -25,6 +26,13 @@ void main() {
         kNetworkError);
     expect(userError(const SocketException('no route to host')),
         kNetworkError);
+  });
+
+  test('диск-ошибки: 401/403 OAuth -> переавторизация, 429 -> rate-limit', () {
+    expect(userError(DiskAuthError(401)), kSessionExpired);
+    expect(userError(DiskApiError(403)), kSessionExpired);
+    expect(userError(DiskApiError(429)), kRateLimited);
+    expect(userError(DiskApiError(500)), kGenericError);
   });
 
   test('HTTP statuses: 401 auth, 429 rate-limit, others generic', () {

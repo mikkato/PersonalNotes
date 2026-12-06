@@ -6,11 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../crypto/biometric_unlock.dart';
 import '../../export/archive.dart';
-import '../../state/migration.dart';
 import '../../state/providers.dart';
 import '../../sync/counting_transport.dart';
 import '../../sync/orchestrator.dart';
-import '../../sync/ping.dart';
 import '../../util/applog.dart';
 import '../user_error.dart';
 import '../widgets/update_tile.dart';
@@ -148,162 +146,6 @@ class BiometricUnlockTile extends ConsumerWidget {
   }
 }
 
-/// v1.2 ФИЧА 3: «Проверить соединение» — GET /api/sync/changes без токена.
-/// 401 = сервер доступен, просто нужен вход (это успех). Результат — в
-/// subtitle и SnackBar. ping инъективный для тестов.
-class ConnectionTestTile extends ConsumerStatefulWidget {
-  const ConnectionTestTile({super.key, this.ping = pingServer});
-  final Future<({int ms, int status})> Function(String url,
-      {String? token}) ping;
-
-  @override
-  ConsumerState<ConnectionTestTile> createState() => _ConnectionTestTileState();
-}
-
-class _ConnectionTestTileState extends ConsumerState<ConnectionTestTile> {
-  String? _result;
-  bool _busy = false;
-
-  Future<void> _test() async {
-    setState(() {
-      _busy = true;
-      _result = null;
-    });
-    String msg;
-    try {
-      final stored = await ref.read(daoProvider).metaGet('server_url');
-      final String url = stored ?? ref.read(serverUrlProvider);
-      // v1.3: пробуем живой токен (in-memory → stored → refresh). С ним
-      // ответ 200 = «сессия активна, синхронизация возможна» вместо
-      // пугающего «требуется вход» на заведомо авторизованном клиенте.
-      final session = ref.read(mkSessionProvider);
-      String? token = ref.read(accessTokenProvider) ?? await session.accessToken();
-      if (token == null || token.isEmpty) {
-        try {
-          token = await session.ensureAccessToken(url, httpPostJson);
-        } catch (_) {
-          token = null; // ротация недоступна (нет сети/плагина) — честный пинг без токена
-        }
-        if (token != null) {
-          ref.read(accessTokenProvider.notifier).state = token;
-        }
-      }
-      final r = await widget.ping(url, token: token);
-      AppLog.i('net', 'тест соединения: HTTP ${r.status} за ${r.ms} мс'
-          '${token != null ? " (с токеном)" : " (без токена)"}');
-      msg = switch (r.status) {
-        < 400 => 'Сервер доступен, ${r.ms} мс — сессия активна, синхронизация возможна',
-        401 => 'Сервер доступен, ${r.ms} мс — нет живой сессии, '
-            'разблокируйте/approve вход заново',
-        403 => 'Сервер доступен, ${r.ms} мс — доступ запрещён (403)',
-        _ => 'Сервер ответил ${r.status}',
-      };
-    } catch (e) {
-      AppLog.e('ui', 'connection test failed: $e');
-      AppLog.i('net', 'тест соединения: недоступен — $e');
-      msg = 'Сервер недоступен: ${userError(e)}';
-    }
-    if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _result = msg;
-    });
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        key: const Key('connection-test-snack'), content: Text(msg)));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      key: const Key('connection-test-tile'),
-      title: const Text('Проверить соединение'),
-      subtitle: Text(_result ?? 'GET /api/sync/changes — доступен ли сервер'),
-      trailing: _busy
-          ? const SizedBox(
-              width: 24, height: 24, child: CircularProgressIndicator())
-          : TextButton(
-              key: const Key('connection-test-run'),
-              onPressed: _test,
-              child: const Text('Тест')),
-    );
-  }
-}
-
-/// v1.2 ФИЧА 5: диалог переезда — новый URL + пароль (email НЕ меняется:
-/// MK = f(email, password), тот же пароль — тот же ключ).
-Future<String?> _migrateDialog(BuildContext context) {
-  final urlCtl = TextEditingController();
-  final pwCtl = TextEditingController();
-  String? errUrl;
-  String? errPw;
-  return showDialog<String>(
-    context: context,
-    builder: (c) => StatefulBuilder(
-      builder: (c, setDlg) => AlertDialog(
-        title: const Text('Переезд на другой сервер'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              key: const Key('migrate-url'),
-              controller: urlCtl,
-              keyboardType: TextInputType.url,
-              // UI/UX Pro Max рой I4: ошибка привязана к полю, а не висит
-              // снизу отвязанным текстом
-              decoration: InputDecoration(
-                  labelText: 'URL нового сервера', errorText: errUrl),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              key: const Key('migrate-password'),
-              controller: pwCtl,
-              obscureText: true,
-              decoration:
-                  InputDecoration(labelText: 'Пароль', errorText: errPw),
-            ),
-            const SizedBox(height: 8),
-            const Text('email остаётся: тот же пароль, тот же ключ',
-                style: TextStyle(fontSize: 12)),
-          ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(c), child: const Text('Отмена')),
-          FilledButton(
-              key: const Key('migrate-go'),
-              onPressed: () async {
-                final url = urlCtl.text.trim();
-                // RE2026 S15 (risk register §8.2): только https — пароль
-                // migrate-сервера не должен уходить по plaintext.
-                if (!url.startsWith('https://')) {
-                  setDlg(() {
-                    errUrl = 'URL должен начинаться с https://';
-                    errPw = null;
-                  });
-                  return;
-                }
-                if (pwCtl.text.isEmpty) {
-                  setDlg(() {
-                    errUrl = null;
-                    errPw = 'Введите пароль';
-                  });
-                  return;
-                }
-                Navigator.pop(c, url);
-              },
-              child: const Text('Переехать')),
-        ],
-      ),
-    ),
-  ).then((url) {
-    final pw = pwCtl.text;
-    urlCtl.dispose();
-    pwCtl.dispose();
-    return url == null ? null : '$url\n$pw';
-  });
-}
-
 /// Settings (design §6): theme light/dark/AMOLED, font size, line length,
 /// preview lines, device name, sync status/cursor, logout.
 class SettingsScreen extends ConsumerWidget {
@@ -421,8 +263,6 @@ class SettingsScreen extends ConsumerWidget {
             },
           ),
           const Divider(),
-          const ConnectionTestTile(),
-          const Divider(),
           ListTile(
             key: const Key('settings-llm'),
             leading: const Icon(Icons.auto_awesome_outlined),
@@ -456,9 +296,8 @@ class SettingsScreen extends ConsumerWidget {
                 'Состояние: ${switch (sync.phase) {
                   'syncing' => 'синхронизация…',
                   'offline' => 'офлайн',
-                  'local' => 'локальный режим — без сервера',
+                  'local' => 'локальный режим — без диска',
                   'error' => 'ошибка синхронизации',
-                  'no-session' => 'нет сессии',
                   _ => sync.dirtyCount > 0
                       ? 'ждёт отправки: ${sync.dirtyCount}'
                       : 'синхронизировано',
@@ -468,8 +307,8 @@ class SettingsScreen extends ConsumerWidget {
                 // map to friendly RU before showing.
                 '${sync.error != null ? ' · ошибка: ${userError(sync.error!)}' : ''}\n'
                 'Передано: ↑${formatBytes(sync.bytesUp)} ↓${formatBytes(sync.bytesDown)}'
-                ' (сессия ↑${formatBytes(CountingTransport.totalUp)}'
-                ' ↓${formatBytes(CountingTransport.totalDown)})'),
+                ' (сессия ↑${formatBytes(CountingDiskTransport.totalUp)}'
+                ' ↓${formatBytes(CountingDiskTransport.totalDown)})'),
             trailing: TextButton(
                 onPressed: () => ref.read(orchestratorProvider).syncNow(),
                 child: const Text('Синхронизировать')),
@@ -498,17 +337,18 @@ class SettingsScreen extends ConsumerWidget {
               onTap: () => Navigator.of(context).push(MaterialPageRoute(
                   builder: (_) => const LocalStorageScreen())),
             ),
-          // v1.8.2: переключение режима прямо из настроек. Включение —
-          // обратимое (данные не трогаются), поэтому без подтверждения;
-          // выход — с подтверждением и возвратом на стартовый экран
-          // настройки (LoginScreen): локальные заметки остаются на месте,
-          // после входа на сервер dirty-строки уйдут в облако как обычно.
+          // v1.8.2 → disk revision: переключение режима прямо из настроек.
+          // Включение — обратимое (данные не трогаются), поэтому без
+          // подтверждения; выход — с подтверждением и возвратом на стартовый
+          // экран: локальные заметки остаются на месте, после ввода
+          // токена диска dirty-строки уйдут в контейнер как обычно.
           if (ref.watch(localOnlyProvider).valueOrNull == true)
             ListTile(
               key: const Key('settings-exit-local-mode'),
               title: const Text('Выйти из локального режима'),
-              subtitle: const Text('вернуться к работе с сервером; заметки '
-                  'останутся на устройстве и загрузятся на сервер после входа'),
+              subtitle: const Text('вернуться к синхронизации с Яндекс.Диском; '
+                  'заметки останутся на устройстве и загрузятся в контейнер '
+                  'после ввода токена'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () async {
                 final yes = await showDialog<bool>(
@@ -517,10 +357,10 @@ class SettingsScreen extends ConsumerWidget {
                     key: const Key('settings-exit-local-dialog'),
                     title: const Text('Выйти из локального режима?'),
                     content: const Text(
-                        'Синхронизация с сервером включится: заметки '
-                        'останутся на устройстве, а после входа все '
-                        'изменения загрузятся на сервер. Приложение откроет '
-                        'экран входа.'),
+                        'Синхронизация с Яндекс.Диском включится: заметки '
+                        'останутся на устройстве, а после задания токена все '
+                        'изменения загрузятся в контейнер. Приложение откроет '
+                        'экран настройки.'),
                     actions: [
                       TextButton(
                           key: const Key('settings-exit-local-cancel'),
@@ -538,10 +378,9 @@ class SettingsScreen extends ConsumerWidget {
                 if (yes != true || !context.mounted) return;
                 await ref.read(daoProvider).metaDelete('local_only');
                 ref.invalidate(localOnlyProvider);
-                // ключ и токен не должны пережить смену режима —
+                // ключ не должен пережить смену режима —
                 // разблокировка/вход произойдут заново на стартовом экране
                 ref.read(mkSessionProvider).lockInMemory();
-                ref.read(accessTokenProvider.notifier).state = null;
                 AppLog.i('auth',
                     'локальный режим выключен из настроек — возврат на экран настройки');
                 if (!context.mounted) return;
@@ -555,7 +394,7 @@ class SettingsScreen extends ConsumerWidget {
               key: const Key('settings-enable-local-mode'),
               title: const Text('Хранить локально'),
               subtitle: const Text('заметки не покидают устройство; '
-                  'синхронизация с сервером выключена'),
+                  'синхронизация с Яндекс.Диском выключена'),
               value: false,
               onChanged: (v) async {
                 if (!v) return;
@@ -592,7 +431,7 @@ class SettingsScreen extends ConsumerWidget {
             key: const Key('import-json-tile'),
             title: const Text('Импорт из JSON-снимка'),
             subtitle: const Text('файл PersonalNotes-export.json → локально, '
-                'потом уйдёт на сервер'),
+                'потом уйдёт в контейнер на Диске'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () async {
               final result = await FilePicker.platform.pickFiles(
@@ -634,47 +473,71 @@ class SettingsScreen extends ConsumerWidget {
             },
           ),
           const Divider(),
-          // v1.2 ФИЧА 5: переезд на другой сервер (email+пароль те же).
+          // disk revision: конфиг диска вместо «переезда на сервер» — путь
+          // контейнера + замена OAuth-токена (токен в secure storage).
           ListTile(
-            key: const Key('migrate-server-tile'),
-            title: const Text('Переезд на другой сервер'),
-            subtitle: const Text('email и пароль те же — ключ не меняется'),
+            key: const Key('disk-settings-tile'),
+            title: const Text('Яндекс.Диск'),
+            subtitle: FutureBuilder<String?>(
+              future: ref.read(daoProvider).metaGet('disk_file'),
+              builder: (context, snap) => Text(snap.data ?? kDiskFileDefault),
+            ),
             trailing: const Icon(Icons.chevron_right),
             onTap: () async {
-              final combo = await _migrateDialog(context);
-              if (combo == null || !context.mounted) return;
-              final url = combo.split('\n').first;
-              final pw = combo.split('\n').skip(1).join('\n');
-              final email = await ref.read(daoProvider).metaGet('email');
-              if (email == null) return;
-              try {
-                AppLog.i('migration', 'переезд на $url — проверяю креды');
-                await migrateServer(
-                    newUrl: url,
-                    email: email,
-                    password: pw,
-                    deviceName: ref.read(settingsProvider).deviceName,
-                    dao: ref.read(daoProvider),
-                    session: ref.read(mkSessionProvider),
-                    onAccess: (a) =>
-                        ref.read(accessTokenProvider.notifier).state = a);
-              } catch (e) {
-                AppLog.e('ui', 'migrate failed: $e');
-                AppLog.i('migration', 'переезд отменён: новый сервер отверг креды/сеть');
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                      key: Key('migrate-snackbar'),
-                      content: Text(
-                          'Новый сервер отклонил креды: неверный пароль или '
-                          'сервер не знает этого пользователя')));
-                }
-                return;
+              final dao = ref.read(daoProvider);
+              final pathCtl = TextEditingController(
+                  text: await dao.metaGet('disk_file') ?? kDiskFileDefault);
+              final tokenCtl = TextEditingController();
+              final ok = await showDialog<bool>(
+                context: context,
+                builder: (c) => AlertDialog(
+                  key: const Key('disk-settings-dialog'),
+                  title: const Text('Контейнер на Яндекс.Диске'),
+                  content: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextField(
+                        key: const Key('disk-path-field'),
+                        controller: pathCtl,
+                        decoration: const InputDecoration(
+                            labelText: 'Путь к файлу контейнера'),
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        key: const Key('disk-token-field'),
+                        controller: tokenCtl,
+                        obscureText: true,
+                        decoration: const InputDecoration(
+                            labelText:
+                                'Новый OAuth-токен (пусто — оставить)'),
+                      ),
+                    ],
+                  ),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(c, false),
+                        child: const Text('Отмена')),
+                    FilledButton(
+                        key: const Key('disk-settings-save'),
+                        onPressed: () => Navigator.pop(c, true),
+                        child: const Text('Сохранить')),
+                  ],
+                ),
+              );
+              if (ok != true || !context.mounted) return;
+              final path = pathCtl.text.trim();
+              if (path.isNotEmpty) await dao.metaSet('disk_file', path);
+              final token = tokenCtl.text.trim();
+              if (token.isNotEmpty) {
+                await ref.read(mkSessionProvider).saveDiskToken(token);
               }
+              pathCtl.dispose();
+              tokenCtl.dispose();
               ref.read(orchestratorProvider).syncNow();
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                    key: Key('migrate-snackbar'),
-                    content: Text('Сервер переключён, заметки выгружаются')));
+                    key: Key('disk-settings-snackbar'),
+                    content: Text('Настройки диска сохранены')));
               }
             },
           ),
@@ -754,7 +617,6 @@ class SettingsScreen extends ConsumerWidget {
               await ref.read(daoProvider).metaDelete('biometric_unlock');
               ref.invalidate(biometricEnabledProvider);
               ref.invalidate(canBiometricUnlockProvider);
-              ref.read(accessTokenProvider.notifier).state = null;
               ref.read(lockedProvider.notifier).state = true;
             },
           ),

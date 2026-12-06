@@ -4,7 +4,6 @@ import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart' show DioException, DioExceptionType;
-import 'package:http/http.dart' as http;
 import 'package:pncore/pncore.dart' as core;
 
 import '../crypto/session.dart';
@@ -13,26 +12,27 @@ import '../db/database.dart';
 import '../export/archive.dart';
 import '../util/applog.dart';
 import 'counting_transport.dart';
-import 'io_transport.dart';
 import 'store.dart';
+import 'yadisk_transport.dart';
 
-/// Feature flag per SPEC §2.2 / design §4: SSE is off in M2 (polling first).
-const bool featureSse = false;
-
+/// Riverpod actor (design §4): one Mutex per sync cycle; the whole vault is
+/// ONE E2EE container on Yandex Disk — DiskSyncClient (pncore) does
+/// snapshot pull → merge → snapshot push over the injected DiskTransport.
 class SyncStatus {
   /// v1.8.0: фаза 'local' — синхронизация выключена режимом
   /// «Хранить локально» (см. SyncOrchestrator.localOnly).
   final String phase; // idle | syncing | error | offline | local
   final String? error;
+
+  /// counter: порядковый номер последнего записанного снапшота контейнера
   final int cursor;
   final int dirtyCount;
 
-  /// Defensive read of the pncore report's 'conflicted' list (parallel
-  /// pncore change: push() never throws on 2nd-409, it reports here).
+  /// Defensive read of the pncore report's 'conflicted' list.
   final int conflictedCount;
   final DateTime? lastSyncAt;
 
-  /// v1.2 ФИЧА 4: байты канонического JSON последнего цикла (up/down).
+  /// v1.2 ФИЧА 4: байты последнего цикла (up/down) по контейнеру.
   final int bytesUp;
   final int bytesDown;
   const SyncStatus(
@@ -65,39 +65,41 @@ class SyncStatus {
           bytesDown: bytesDown ?? this.bytesDown);
 }
 
-/// Riverpod actor (design §4): one Mutex per sync cycle; syncNow = push→pull→push2
-/// via pncore SyncClient on the drift-backed store.
+/// Meta keys (SyncMeta) — sync-state moved off the server into local meta.
+const String kMetaAccount = 'pn_account'; // stable MK key (NOT an email)
+const String kMetaDiskPath = 'disk_file'; // Yandex Disk path of container
+const String kDiskFileDefault = 'app:PersonalNotes/PersonalNotes.pnote';
+
 class SyncOrchestrator {
   final AppDatabase db;
   final Dao dao;
-  final DriftSyncStore store;
+  final DiskDriftStore store;
   final MkSession session;
-  final Future<String?> Function() serverUrl;
-  final Future<String?> Function() email;
-  final Future<String?> Function() accessToken;
+
+  /// OAuth-токен Яндекс.Диска: secure storage 'pn.disk_token' (providers
+  /// wires it), injectable for tests.
+  final Future<String?> Function() diskToken;
+
+  /// Стабильный meta-ключ вывода MK ('pn_account', default 'default').
+  final Future<String> Function() account;
+
+  /// Путь контейнера на Диске (meta 'disk_file', default app:.../pnote).
+  final Future<String> Function() diskPath;
+
+  /// 401/403 от Диска (OAuth умер) — вызывающий слой обязан отдать лок /
+  /// переавторизацию диска-токена.
   final Future<void> Function() onTokenExpired;
 
-  /// v1.3: access-токен получил 401 — вызывающий слой обязан выбросить его
-  /// из своей памяти (StateProvider), иначе ensureAccessToken вернёт труп
-  /// как `current` и refresh никогда не спросится.
-  final void Function()? onAccessStale;
-
-  /// BLOCKER-1: rotates the refresh token when the in-memory/persisted access
-  /// is missing (injectable post for tests).
-  final Future<String?> Function()? rotateToken;
-
-  /// Test seam: swap the HTTP transport (mock verifies Authorization header).
-  final core.Transport Function(String baseUrl) transportFactory;
+  /// Test seam: swap the disk transport (fake in-memory blob, DiskTransport
+  /// contract like FakeDisk in pn-core/dart/test/disk_test.dart).
+  final core.DiskTransport Function(String token, String path) transportFactory;
 
   Completer<void>? _mutex;
   bool _again = false;
   Timer? _debounce;
 
   /// v1.2 ФИЧА 4: счётчик байт текущего цикла (пересоздаётся в _client()).
-  CountingTransport? _counting;
-
-  /// v1.3: один ретрай с ротацией refresh на цикл syncNow() при 401.
-  bool? _retriedAfter401;
+  CountingDiskTransport? _counting;
 
   /// GAP-2: connectivity stream subscription + last-known connectivity edge.
   StreamSubscription<List<ConnectivityResult>>? _connSub;
@@ -121,18 +123,22 @@ class SyncOrchestrator {
   SyncOrchestrator({
     required this.db,
     required this.session,
-    required this.serverUrl,
-    required this.email,
-    required this.accessToken,
+    required this.diskToken,
     required this.onTokenExpired,
-    this.onAccessStale,
-    this.rotateToken,
+    Future<String> Function()? account,
+    Future<String> Function()? diskPath,
     this.transportFactory = _defaultTransport,
     Future<bool> Function()? localOnly,
     Future<List<ConnectivityResult>> Function()? checkConnectivity,
     Stream<List<ConnectivityResult>> Function()? connectivityChanges,
   })  : dao = Dao(db),
-        store = DriftSyncStore(db),
+        store = DiskDriftStore(db),
+        account = account ??
+            (() async =>
+                await Dao(db).metaGet(kMetaAccount) ?? 'default'),
+        diskPath = diskPath ??
+            (() async =>
+                await Dao(db).metaGet(kMetaDiskPath) ?? kDiskFileDefault),
         localOnly = localOnly ?? (() async => false),
         checkConnectivity = checkConnectivity ??
             (() => Connectivity().checkConnectivity()),
@@ -142,36 +148,26 @@ class SyncOrchestrator {
         // injected seams (tests) or Android. On other hosts the platform
         // channel can hang forever and fake-async never runs the real 2s
         // timeout — skip the gate entirely there.
-        _connGateActive =
-            checkConnectivity != null || Platform.isAndroid;
+        _connGateActive = checkConnectivity != null || Platform.isAndroid;
 
   final bool _connGateActive;
 
-  static core.Transport _defaultTransport(String url) => IoTransport(url);
+  static core.DiskTransport _defaultTransport(String token, String path) =>
+      YandexDiskTransport(token: token, path: path);
 
-  Future<core.SyncClient?> _client() async {
+  Future<core.DiskSyncClient?> _client() async {
     final mk = session.mk;
-    final url = await serverUrl();
-    final em = await email();
-    if (mk == null || url == null || em == null) return null;
-    // BLOCKER-1: never build a sync client without Authorization. In-memory
-    // access first, then persisted access, then rotate the refresh token.
-    var token = await accessToken();
-    token ??= await session.accessToken();
-    if (token == null && rotateToken != null) {
-      token = await rotateToken!();
-    }
-    // v1.2 ФИЧА 4: каждый цикл получает свой CountingTransport (bytesUp/
-    // bytesDown = байты ПОСЛЕДНЕГО цикла; CountingTransport.totalUp/Down —
-    // накопитель сессии, читается прямо из класса в UI).
-    final counting = CountingTransport(transportFactory(url));
+    if (mk == null) return null;
+    final token = await diskToken();
+    if (token == null || token.isEmpty) return null; // не настроен диск
+    final counting = CountingDiskTransport(
+        transportFactory(token, await diskPath()));
     _counting = counting;
-    final c =
-        core.SyncClient(url, em, pat: token, transport: counting);
-    c.setMk(mk);
+    final device = await dao.metaGet('device_name') ?? 'android';
+    final c = core.DiskSyncClient(mk, device, counting);
     await store.hydrate(c);
-    store.attach(c); // MINOR-3: per-page commit txn (cursor+items atomic)
-    // outbox = dirty rows already in c.items (hydrated) — matches py push order.
+    store.attach(c);
+    // outbox = dirty rows already in c.items (hydrated)
     return c;
   }
 
@@ -182,13 +178,14 @@ class SyncOrchestrator {
   }
 
   Future<void> syncNow() async {
-    _retriedAfter401 = false; // v1.3: один ретрай refresh на цикл
     // v1.8.0 «Хранить локально»: режим выбран при стартовой настройке —
     // синхронизация выключена полностью, ни один байт заметок не уходит
     // наружу. Статус отдаём локальный, чтобы статус-бар не врал.
     if (await localOnly()) {
       _emit(_status.copyWith(
-          phase: 'local', error: null, dirtyCount: (await dao.dirtyIds()).length));
+          phase: 'local',
+          error: null,
+          dirtyCount: (await dao.dirtyIds()).length));
       return;
     }
     // GAP-2: cheap offline gate — skip a doomed round-trip when the OS says
@@ -236,72 +233,55 @@ class SyncOrchestrator {
     try {
       final res = await c.sync();
       await store.persist(c);
-      // GAP-2/pn-core defensive: newer pncore push() never throws on network
-      // errors but reports them; older versions report 'conflicted' per-phase.
-      // Read both shapes with fallbacks (never assume a key exists).
-      final netErr = _reportNetworkError(res);
+      // DiskSyncClient reports network trouble in-band (mirror of the old
+      // push() behaviour) — never assume a key exists.
+      final netErr = res['network_error'] == true;
+      final dirty = (await dao.dirtyIds()).length;
       if (netErr) {
         _emit(_status.copyWith(
-            phase: 'offline',
-            error: 'offline',
-            cursor: c.cursor,
-            dirtyCount: (await dao.dirtyIds()).length));
+            phase: 'offline', error: 'offline', dirtyCount: dirty));
         return;
       }
       // GAP-3: dirtyCount is ALWAYS the truth from the dao, not a guess.
-      // Defensive read of report['conflicted'] (new pncore never throws on
-      // 2nd-409): conflicted rows stay dirty, so they surface via dirtyCount
-      // AND via the additive conflictedCount for status display.
       final conflicted = _reportConflicted(res);
-      final dirty = (await dao.dirtyIds()).length;
-      final rep = res is Map ? res['push'] : null;
-      final pull = res is Map ? res['pull'] : null;
+      final rep = res['push'];
+      final pull = res['pull'];
+      if (rep is Map && rep['lost_update'] == true) {
+        // нас перезаписали между GET и PUT после всех ретраев — отложить:
+        // следующий цикл начнётся с pull чужого снапшота (merge сам разберётся)
+        AppLog.i('sync',
+            'lost_update — диск изменился под нами, цикл отложен до след. триггера');
+        _emit(SyncStatus(
+            phase: 'idle',
+            error: 'lost_update',
+            dirtyCount: dirty,
+            conflictedCount: conflicted,
+            lastSyncAt: _status.lastSyncAt));
+        return;
+      }
       AppLog.i('sync',
-          'ок: курсор ${c.cursor}, dirty $dirty, конфликтов $conflicted'
+          'ок: снапшот #${c.counter}, dirty $dirty, конфликтов $conflicted'
           '${rep is Map ? ', pushed ${(rep['pushed'] as List?)?.length ?? 0}/merged ${(rep['merged'] as List?)?.length ?? 0}' : ''}'
-          '${pull is Map ? ', получено ${(pull['applied'] as List?)?.length ?? pull['count'] ?? 0}' : ''}'
+          '${pull is Map ? ', получено ${(pull['applied'] as List?)?.length ?? 0}' : ''}'
+          '${res['idle'] == true ? ' · пусто' : ''}'
           ' · байты ↑${_counting?.up ?? 0} ↓${_counting?.down ?? 0}');
       _emit(SyncStatus(
           phase: 'idle',
-          cursor: c.cursor,
+          cursor: c.counter,
           dirtyCount: dirty,
           conflictedCount: conflicted,
           lastSyncAt: DateTime.now(),
           bytesUp: _counting?.up ?? 0,
           bytesDown: _counting?.down ?? 0));
-    } on core.HttpError catch (e) {
-      // (D) push/pull mutate `c` in place before throwing (acked items,
-      // merged conflicts, per-page pull) — persist that partial progress.
+    } on DiskAuthError {
+      // OAuth-токен Диска протух/отозван (401/403) — частичный прогресс
+      // модели сохраняем, затем лок/переавторизация диска-токена.
       await _persistPartial(c);
-      // GAP-3: dirtyCount always computed from the dao, even on error.
       final dirty = (await dao.dirtyIds()).length;
-      if (e.statusCode == 401) {
-        // v1.3: access-токен протух — это НОРМАЛЬНО (TTL 15 мин). Сначала
-        // тихая ротация refresh + один ретрай; лок только если refresh тоже
-        // отвергнут (тогда честное «сессия истекла»).
-        AppLog.i('sync', 'HTTP 401 — пробую ротацию refresh-токена');
-        try {
-          await session.invalidateAccessToken();
-        } catch (_) {}
-        onAccessStale?.call();
-        _retriedAfter401 ??= false;
-        if (!_retriedAfter401! && rotateToken != null) {
-          _retriedAfter401 = true;
-          final t = await rotateToken!();
-          if (t != null) {
-            AppLog.i('sync', 'refresh принят — повторяю цикл синка');
-            await _runOnce();
-            return;
-          }
-        }
-        AppLog.i('sync', 'refresh отвергнут — требую разблокировку');
-        await onTokenExpired();
-        _emit(_status.copyWith(
-            phase: 'error', error: 'unauthorized', dirtyCount: dirty));
-      } else {
-        _emit(_status.copyWith(
-            phase: 'error', error: '${e.statusCode}', dirtyCount: dirty));
-      }
+      AppLog.i('sync', 'диск: OAuth отвергнут (401/403) — требую переавторизацию');
+      await onTokenExpired();
+      _emit(_status.copyWith(
+          phase: 'error', error: 'unauthorized', dirtyCount: dirty));
     } catch (e) {
       await _persistPartial(c);
       final dirty = (await dao.dirtyIds()).length;
@@ -310,6 +290,9 @@ class SyncOrchestrator {
       if (_isOfflineError(e)) {
         _emit(_status.copyWith(
             phase: 'offline', error: 'offline', dirtyCount: dirty));
+      } else if (e is DiskApiError) {
+        _emit(_status.copyWith(
+            phase: 'error', error: '${e.statusCode}', dirtyCount: dirty));
       } else {
         _emit(_status.copyWith(phase: 'error', error: '$e', dirtyCount: dirty));
       }
@@ -317,8 +300,8 @@ class SyncOrchestrator {
   }
 
   /// (D) Best-effort persist of whatever the client model already merged
-  /// when a sync phase threw mid-way (cursor + acked/merged items survive).
-  Future<void> _persistPartial(core.SyncClient c) async {
+  /// when a sync phase threw mid-way (items + ghosts + counter survive).
+  Future<void> _persistPartial(core.DiskSyncClient c) async {
     try {
       await store.persist(c);
     } catch (_) {
@@ -330,30 +313,23 @@ class SyncOrchestrator {
     if (e is SocketException) return true;
     if (e is HttpException) return true;
     if (e is TimeoutException) return true;
+    if (e is core.TransportError) return true;
     if (e is DioException) {
       return e.type == DioExceptionType.connectionError ||
           e.type == DioExceptionType.connectionTimeout ||
           e.type == DioExceptionType.sendTimeout ||
           e.type == DioExceptionType.receiveTimeout;
     }
-    // pncore transport (dart:io HttpClient) surfaces the raw errors below.
+    // disk transport (dart:io HttpClient) surfaces the raw errors below.
     final s = e.toString();
     return s.contains('SocketException') ||
         s.contains('Failed host lookup') ||
         s.contains('Connection refused');
   }
 
-  static bool _reportNetworkError(Map res) {
-    for (final k in const ['push', 'push2', 'pull']) {
-      final r = res[k];
-      if (r is Map && r['network_error'] == true) return true;
-    }
-    return res['network_error'] == true;
-  }
-
   static int _reportConflicted(Map res) {
     var n = 0;
-    for (final k in const ['push', 'push2', 'pull']) {
+    for (final k in const ['pull', 'push']) {
       final r = res[k];
       if (r is Map) n += (r['conflicted'] as List?)?.length ?? 0;
     }
@@ -380,8 +356,7 @@ class SyncOrchestrator {
     }
     try {
       _connSub = connectivityChanges().listen((results) async {
-        final connected =
-            results.any((r) => r != ConnectivityResult.none);
+        final connected = results.any((r) => r != ConnectivityResult.none);
         if (connected && !_wasConnected) {
           // offline -> online edge: drain the outbox now instead of waiting
           // for the next poll/WorkManager window.
@@ -407,10 +382,50 @@ class SyncOrchestrator {
     }
   }
 
+  /// Disk revision: окончательное удаление из корзины → TOMBSTONE в
+  /// контейнере, чтобы удаление разошлось по другим устройствам. Ядро
+  /// (DiskSyncClient.deleteNote) пишет tombstone в свою модель; здесь мы
+  /// пишем его напрямую в meta 'pn.tombstones' (тот же формат, hydrate()
+  /// поднимет его в следующую модель) и удаляем локальные строки.
+  Future<void> purgeLocal(List<String> ids) async {
+    if (ids.isEmpty) return;
+    final now = core.nowIso();
+    final exp = DateTime.now()
+        .toUtc()
+        .add(const Duration(days: 90))
+        .toIso8601String()
+        .split('.')
+        .first
+        .replaceAll('+00:00', 'Z');
+    Map<String, Map> tombs = {};
+    try {
+      final raw = await dao.metaGet('pn.tombstones');
+      if (raw != null) {
+        for (final t in (jsonDecode(raw) as List).cast<Map>()) {
+          tombs[t['id'] as String] = Map.of(t);
+        }
+      }
+    } catch (_) {
+      tombs = {};
+    }
+    for (final id in ids) {
+      tombs[id] = {
+        'id': id,
+        'deletedAt': now,
+        'deletedBy': await dao.metaGet('device_name') ?? 'android',
+        'ttlExpiry': exp,
+      };
+    }
+    await dao.metaSet('pn.tombstones', jsonEncode(tombs.values.toList()));
+    await dao.deleteItems(ids);
+    scheduleSoon();
+  }
+
   /// Local-only save: seal + write + mark dirty (sync fires separately).
-  /// v1.7 ПРИORITET-1: если существующий конверт НЕ открываетcя текущим MK,
+  /// v1.7 ПРИORITET-1: если существующий конверт НЕ открывается текущим MK,
   /// запись отклоняется — иначе слепой перезапечат placeholder'ом затрёт
-  /// реальный контент (локально и на сервере). Читаемоеbase проверяется до seal.
+  /// реальный контент (локально и в контейнере на Диске). Читаемая base
+  /// проверяется до seal.
   Future<void> saveNote(String id, String text, Map meta,
       {Map? openMeta}) async {
     final mk = session.mk;
@@ -430,7 +445,9 @@ class SyncOrchestrator {
     }
     final body = core.sealNote(id, mk, text, meta);
     final om = openMeta ??
-        (existing != null ? jsonDecode(existing.openMeta) as Map : <String, dynamic>{});
+        (existing != null
+            ? jsonDecode(existing.openMeta) as Map
+            : <String, dynamic>{});
     final now = core.nowIso();
     await dao.upsertDecrypted(
       id: id,
@@ -460,9 +477,9 @@ class SyncOrchestrator {
   }
 
   /// v1.2 ФИЧА 6: импорт записей из JSON-снимка (parseSnapshot). Тот же путь
-  /// записи что saveNote: envelope + openMeta + dirty=true → sync унесёт на
-  /// сервер. Неизвестный kind или text==null (note без текста) — пропуск.
-  /// Возвращает (импортировано, новых, обновлено, пропущено).
+  /// записи что saveNote: envelope + openMeta + dirty=true → sync унесёт в
+  /// контейнер на Диск. Неизвестный kind или text==null (note без текста) —
+  /// пропуск. Возвращает (импортировано, новых, обновлено, пропущено).
   Future<({int imported, int added, int updated, int skipped})>
       importRecords(List<ExportRecord> records) async {
     final mk = session.mk;
@@ -475,9 +492,9 @@ class SyncOrchestrator {
             ..where((t) => t.id.equals(r.id)))
           .getSingleOrNull();
       // v1.7.9 (I1): существующий конверт не читается текущим MK — слепой
-      // перезапечат уничтожил бы единственный локальный шифртекст, а PUT
-      // увяз в 409-merge на нечитаемом base. Такую строку пропускаем
-      // (тот же гейт, что в saveNote): сначала «Расшифровать», потом импорт.
+      // перезапечат уничтожил бы единственный локальный шифртекст. Такую
+      // строку пропускаем (тот же гейт, что в saveNote): сначала
+      // «Расшифровать», потом импорт.
       if (existing != null) {
         try {
           if (r.kind == 'note') {
@@ -564,12 +581,11 @@ class SyncOrchestrator {
 }
 
 /// Background entrypoint for WorkManager (design §4): runs syncNow without UI;
-/// works whenever MK is available in secure storage (frozen decision §4).
-/// BLOCKER-1: pulls the access token from secure storage; when missing but a
-/// refresh token exists, rotates it via POST /api/auth/refresh first.
+/// works whenever MK + disk token are available in secure storage (frozen
+/// decision §4).
 ///
 /// GAP-4 seam: returns the resulting SyncStatus phase so the WorkManager
-/// callback can report failure (network/server errors → Android backs off)
+/// callback can report failure (network/disk errors → Android backs off)
 /// instead of blindly reporting success. 'no-session' when nothing to do.
 Future<String> syncNowBackgroundStatus() async {
   // Guarded best-effort: no session → nothing to do.
@@ -579,17 +595,10 @@ Future<String> syncNowBackgroundStatus() async {
   final o = SyncOrchestrator(
     db: db,
     session: session,
-    serverUrl: () => Dao(db).metaGet('server_url'),
-    email: () => Dao(db).metaGet('email'),
-    accessToken: () => session.accessToken(),
+    diskToken: () => session.diskToken(),
     onTokenExpired: () async {},
     // v1.8.0: фоновый WorkManager-sync тоже обязан уважать локальный режим
     localOnly: () async => await Dao(db).metaGet('local_only') == '1',
-    rotateToken: () async {
-      final url = await Dao(db).metaGet('server_url');
-      if (url == null) return null;
-      return session.ensureAccessToken(url, httpPostJson);
-    },
   );
   try {
     await o.syncNow();
@@ -603,19 +612,3 @@ Future<String> syncNowBackgroundStatus() async {
 Future<void> syncNowBackground() async {
   await syncNowBackgroundStatus();
 }
-
-Future<({int status, Map body})> httpPostJson(
-    String url, Map<String, dynamic> json) async {
-  final res =
-      await http.post(Uri.parse(url),
-          headers: const {'Content-Type': 'application/json'},
-          body: jsonEncode(json));
-  Map body = const {};
-  if (res.body.isNotEmpty) {
-    try {
-      body = jsonDecode(res.body) as Map;
-    } catch (_) {}
-  }
-  return (status: res.statusCode, body: body);
-}
-

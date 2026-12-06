@@ -10,8 +10,11 @@ class MkSession {
   static const _storage = FlutterSecureStorage(
       aOptions: AndroidOptions(encryptedSharedPreferences: true));
   static const _mkKey = 'pn.mkHex';
-  static const _refreshKey = 'pn.refresh';
-  static const _accessKey = 'pn.access';
+  static const _diskTokenKey = 'pn.disk_token';
+  // Legacy server-era keys (pn.refresh / pn.access) — deleted on clearAll so
+  // an upgraded install cannot leak old tokens; nothing writes them anymore.
+  static const _legacyRefreshKey = 'pn.refresh';
+  static const _legacyAccessKey = 'pn.access';
   // Biometric unlock (v1): a copy of the MK written ONLY after a successful
   // password unlock + explicit opt-in; read back after a biometric/device-PIN
   // challenge. Never touched by the password path unless the flag is on.
@@ -45,12 +48,18 @@ class MkSession {
     await _storage.delete(key: key);
   }
 
-  /// Wipes MK + tokens (logout, BLOCKER-1).
+  /// Wipes MK + disk OAuth token (logout).
   Future<void> clearAll() async {
     _mk = null;
     await _remove(_mkKey);
-    await _remove(_accessKey);
-    await _remove(_refreshKey);
+    await _remove(_diskTokenKey);
+    // legacy server-era tokens (best-effort, keys no longer written)
+    try {
+      await _remove(_legacyAccessKey);
+    } catch (_) {}
+    try {
+      await _remove(_legacyRefreshKey);
+    } catch (_) {}
     await wipeBiometricMk();
   }
 
@@ -126,67 +135,26 @@ class MkSession {
     } catch (_) {}
   }
 
-  Future<String?> refreshToken() async {
+  /// Yandex Disk OAuth token (paste at setup) — lives in secure storage,
+  /// never in plaintext meta. Best-effort like setMk.
+  Future<String?> diskToken() async {
     try {
-      return await _read(_refreshKey);
+      return await _read(_diskTokenKey);
     } catch (_) {
       return null;
     }
   }
 
-  Future<void> saveRefreshToken(String t) async {
+  Future<void> saveDiskToken(String t) async {
     try {
-      await _write(_refreshKey, t);
+      await _write(_diskTokenKey, t);
     } catch (_) {}
   }
 
-  /// BLOCKER-1: access token persisted so background sync (WorkManager) and
-  /// boot-refresh can use it without UI. Best-effort like setMk.
-  Future<String?> accessToken() async {
+  Future<void> invalidateDiskToken() async {
     try {
-      return await _read(_accessKey);
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<void> saveAccessToken(String t) async {
-    try {
-      await _write(_accessKey, t);
+      await _remove(_diskTokenKey);
     } catch (_) {}
-  }
-
-  /// v1.3: access-токен получил 401 — выбрасываем его (in-memory в вызывающем
-  /// слое и здесь в хранилище), чтобы ensureAccessToken пошёл по refresh.
-  Future<void> invalidateAccessToken() async {
-    try {
-      await _remove(_accessKey);
-    } catch (_) {}
-  }
-
-  /// BLOCKER-1: ensures a live access token before any authenticated call.
-  /// Uses in-memory [current] first, then persisted access, then rotates the
-  /// refresh token via POST /api/auth/refresh. Returns null if unauthenticated.
-  /// [http] injectable for tests; defaults to dart:io HttpClient via IoTransport.
-  Future<String?> ensureAccessToken(
-      String baseUrl, Future<({int status, Map body})> Function(
-              String url, Map<String, dynamic> json)
-          post,
-      {String? current}) async {
-    final mem = current;
-    if (mem != null && mem.isNotEmpty) return mem;
-    final stored = await accessToken();
-    if (stored != null && stored.isNotEmpty) return stored;
-    final refresh = await refreshToken();
-    if (refresh == null || refresh.isEmpty) return null;
-    final r = await post('$baseUrl/api/auth/refresh', {'refresh': refresh});
-    if (r.status != 200) return null;
-    final access = r.body['access'] as String?;
-    if (access == null) return null;
-    await saveAccessToken(access);
-    final newRefresh = r.body['refresh'] as String?;
-    if (newRefresh != null) await saveRefreshToken(newRefresh);
-    return access;
   }
 
   static String _hex(Uint8List b) =>
@@ -203,8 +171,10 @@ class MkSession {
 /// All pncore crypto/merge work runs here (design §7: crypto always in
 /// `CryptoIsolate`; Argon2 blocks for ~10s+ → UI must stay alive).
 class CryptoIsolate {
-  static Future<Uint8List> mkFromPassword(String email, String password) =>
-      compute(_mkJob, (email, password));
+  /// MK = Argon2id(account, password). [account] is the stable meta key
+  /// 'pn_account' (NOT an email any more) — same string on every device.
+  static Future<Uint8List> mkFromPassword(String account, String password) =>
+      compute(_mkJob, (account, password));
 
   static Future<({String text, Map meta})> unseal(
       String itemId, Uint8List mk, String envelopeB64) async {

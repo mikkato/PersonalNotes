@@ -10,6 +10,7 @@ import 'dart:typed_data';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:pncore/pncore.dart' as core;
 import 'package:personalnotes/crypto/session.dart';
 import 'package:personalnotes/db/dao.dart';
@@ -41,25 +42,21 @@ Map<String, dynamic> _meta(String title) => {
       'trashedAt': null,
     };
 
-class _SilentTransport implements core.Transport {
-  final Map<String, Map<String, dynamic>> server = {};
+/// In-memory disk: записи контейнера видны в .data (аналог старого server map).
+class _SilentDisk implements core.DiskTransport {
+  Uint8List? data;
   int pushes = 0;
   @override
-  Future<core.Resp> request(String method, String path,
-      {Map<String, String>? headers,
-      Map<String, dynamic>? jsonBody,
-      Map<String, String>? query}) async {
-    if (path.startsWith('/api/sync/changes')) {
-      return core.Resp(200, {'changes': const [], 'nextCursor': 0});
-    }
-    if (method == 'PUT') {
-      pushes++;
-      server[jsonBody?['id']] = Map.of(jsonBody!);
-      return core.Resp(
-          200, {'id': jsonBody['id'], 'version': 7, 'updatedAt': '2026-03-01T00:00:00.000Z'});
-    }
-    return core.Resp(200, {});
+  Future<Uint8List?> get() async => data;
+  @override
+  Future<void> put(Uint8List d) async {
+    pushes++;
+    data = d;
   }
+
+  @override
+  Future<String?> sha() async =>
+      data == null ? null : sha256.convert(data!).toString();
 }
 
 void main() {
@@ -77,14 +74,12 @@ void main() {
   });
   tearDown(() async => db.close());
 
-  SyncOrchestrator mkOrch(_SilentTransport t) => SyncOrchestrator(
+  SyncOrchestrator mkOrch(_SilentDisk t) => SyncOrchestrator(
         db: db,
         session: session,
-        serverUrl: () async => 'http://test.local',
-        email: () async => 'x@y.z',
-        accessToken: () async => 'ACCESS-1',
+        diskToken: () async => 'DISK-TOK',
         onTokenExpired: () async {},
-        transportFactory: (_) => t,
+        transportFactory: (tok, path) => t,
         checkConnectivity: () async => const [],
         connectivityChanges: () => const Stream.empty(),
       );
@@ -107,7 +102,7 @@ void main() {
         text: 'важный текст',
         meta: _meta('важный'));
     await session.setMk(_mk2);
-    final t = _SilentTransport();
+    final t = _SilentDisk();
     final orch = mkOrch(t);
     addTearDown(orch.dispose);
     // слепая правка должна быть ОТКЛОНЕНА
@@ -121,13 +116,13 @@ void main() {
     expect(row.bodyEnvelopeB64, env);
     expect(row.dirty, isFalse);
     expect(row.version, 5);
-    // и на сервер не улетело
-    expect(t.server.containsKey('01AB00000000000000000NOTE1'), isFalse);
+    // и на диск не улетело
+    expect(t.data, isNull);
   });
 
   test('saveNote still works for readable and brand-new notes', () async {
     await session.setMk(_mk1);
-    final t = _SilentTransport();
+    final t = _SilentDisk();
     final orch = mkOrch(t);
     addTearDown(orch.dispose);
     await orch.saveNote('01NEW00000000000000000001', 'раз', _meta('раз'));
@@ -152,10 +147,8 @@ void main() {
         dirty: false,
         text: 'x',
         meta: _meta('x'));
-    final store = DriftSyncStore(db);
-    final c = core.SyncClient('http://test.local', 'x@y.z',
-        transport: _SilentTransport());
-    c.setMk(_mk1);
+    final store = DiskDriftStore(db);
+    final c = core.DiskSyncClient(_mk1, 'dev', _SilentDisk());
     await store.hydrate(c); // снимок ДО wipe
     await dao.wipeAllLocal(); // параллельная зачистка
     await store.persist(c); // старый цикл пытается записать снимок

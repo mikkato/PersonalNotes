@@ -13,7 +13,6 @@ import '../crypto/session.dart';
 import '../llm/llm_client.dart';
 import '../llm/llm_settings.dart';
 import '../strings.dart';
-import '../sync/io_transport.dart';
 import '../sync/orchestrator.dart';
 import '../util/applog.dart';
 
@@ -27,39 +26,38 @@ final daoProvider = Provider<Dao>((ref) => Dao(ref.watch(databaseProvider)));
 
 final mkSessionProvider = Provider<MkSession>((ref) => MkSession());
 
-final serverUrlProvider =
-    StateProvider<String>((ref) => 'https://notes.example.com');
+/// Стабильный meta-ключ вывода MK ('pn_account'; NE email). null = ещё не
+/// настроен (первый запуск).
+final accountProvider = StateProvider<String?>((ref) => null);
 
-final emailProvider = StateProvider<String?>((ref) => null);
-final accessTokenProvider = StateProvider<String?>((ref) => null);
 final lockedProvider = StateProvider<bool>((ref) => true);
+
+/// Inert transport for the decryption-only DiskSyncClient in
+/// NotesNotifier.refresh() — the local DB drift is the source, no network.
+class _LocalDiskTransport implements core.DiskTransport {
+  @override
+  Future<Uint8List?> get() async => null;
+  @override
+  Future<void> put(Uint8List data) async {}
+  @override
+  Future<String?> sha() async => null;
+}
 
 final orchestratorProvider = Provider<SyncOrchestrator>((ref) {
   final o = SyncOrchestrator(
     db: ref.watch(databaseProvider),
     session: ref.watch(mkSessionProvider),
-    serverUrl: () async =>
-        await Dao(ref.read(databaseProvider)).metaGet('server_url'),
-    email: () async => await Dao(ref.read(databaseProvider)).metaGet('email'),
-    accessToken: () async => ref.read(accessTokenProvider),
+    // OAuth-токен Диска живёт в secure storage ('pn.disk_token').
+    diskToken: () => ref.read(mkSessionProvider).diskToken(),
+    account: () async =>
+        await Dao(ref.read(databaseProvider)).metaGet('pn_account') ??
+        'default',
+    diskPath: () async =>
+        await Dao(ref.read(databaseProvider)).metaGet('disk_file') ??
+        kDiskFileDefault,
+    // 401/403 от Диска — OAuth пережить не могём: лок (гейт попросит
+    // разблокировку, настройки — новый токен).
     onTokenExpired: () async => ref.read(lockedProvider.notifier).state = true,
-    // v1.3: 401 — выбрасываем мёртвый access из памяти провайдера, иначе
-    // rotateToken вернёт его же как `current` (вечный 401, «требуется вход»).
-    onAccessStale: () {
-      ref.read(accessTokenProvider.notifier).state = null;
-    },
-    // BLOCKER-1: boot/background path — rotate refresh when access is missing.
-    rotateToken: () async {
-      final url =
-          await Dao(ref.read(databaseProvider)).metaGet('server_url');
-      if (url == null) return null;
-      final t = await ref
-          .read(mkSessionProvider)
-          .ensureAccessToken(url, httpPostJson,
-              current: ref.read(accessTokenProvider));
-      if (t != null) ref.read(accessTokenProvider.notifier).state = t;
-      return t;
-    },
     // v1.8.0 «Хранить локально»: sync полностью выключён в локальном режиме.
     localOnly: () async =>
         await Dao(ref.read(databaseProvider)).metaGet('local_only') == '1',
@@ -140,10 +138,9 @@ class NotesNotifier extends StateNotifier<NotesState> {
       _decCache.clear();
       _decCacheMkFp = fp;
     }
-    final url = await dao.metaGet('server_url') ?? '';
-    final email = await dao.metaGet('email') ?? '';
-    final c = core.SyncClient(url, email, transport: IoTransport(url));
-    c.setMk(mk);
+    // Server-less revision: the drift DB is the source (post-sync persist);
+    // a decryption-only DiskSyncClient provides getNote's dec-cache/unseal.
+    final c = core.DiskSyncClient(mk, 'local', _LocalDiskTransport());
     for (final r in await db.select(db.items).get()) {
       if (r.kind != 'note') continue;
       c.items[r.id] = core.LocalItem(r.id, r.kind, r.bodyEnvelopeB64,
@@ -376,8 +373,9 @@ class KindItemsNotifier extends StateNotifier<List<NoteRow>> {
   }
 
   Future<void> remove(String id) async {
-    await ref.read(daoProvider).deleteItem(id);
-    ref.read(orchestratorProvider).scheduleSoon();
+    // disk revision: удаление = tombstone в контейнере (разойдётся по
+    // устройствам), а не только локальный delete
+    await ref.read(orchestratorProvider).purgeLocal([id]);
     await refresh();
   }
 }

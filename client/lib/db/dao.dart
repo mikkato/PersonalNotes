@@ -21,7 +21,7 @@ class NoteRow {
   final Map meta;
   /// v1.7: конверт не открылся текущим MK. Такая строка — НЕ пустая заметка:
   /// любые пути записи (saveNote/pin/trash/restore/editor) обязаны её отклонять,
-  /// иначе пустой placeholder перезапечатает и затрёт реальный контент на сервере.
+  /// иначе пустой placeholder перезапечатает и затрёт реальный контент в контейнере диска.
   final bool undecryptable;
 
   NoteRow({
@@ -223,15 +223,6 @@ class Dao {
         ..where((t) => t.id.equals(id)))
       .write(ItemsCompanion(dirty: Value(dirty)));
 
-  /// v1.2 ФИЧА 5: переезд на другой сервер — вся локальная база выгружается
-  /// заново: items dirty=true (ghost-строки НЕ трогаем — база для merge),
-  /// курсор сбрасывается в 0 (meta-ключ DriftSyncStore).
-  Future<void> markAllDirtyAndResetCursor() => db.transaction(() async {
-        await db.customUpdate('UPDATE items SET dirty = 1');
-        await metaSet('cursor', '0');
-        await _bumpEpoch(); // v1.7
-      });
-
   /// v1.2 ФИЧА 7: полная зачистка локальных данных (items/ghosts/FTS).
   /// Логины, MK (secure storage) и настройки НЕ трогаем.
   Future<void> wipeAllLocal() => db.transaction(() async {
@@ -250,7 +241,7 @@ class Dao {
   }
 
   /// v1.7: поколение БД — сигнал in-flight sync-циклам сбросить свой снимок
-  /// (см. DriftSyncStore._epochIntact).
+  /// (см. DiskDriftStore._epochIntact).
   Future<void> _bumpEpoch() async {
     final cur = int.tryParse(await metaGet('dbEpoch') ?? '0') ?? 0;
     await metaSet('dbEpoch', '${cur + 1}');

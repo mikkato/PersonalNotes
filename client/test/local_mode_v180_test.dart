@@ -64,11 +64,9 @@ void main() {
     final o = SyncOrchestrator(
       db: db,
       session: MkSession(memStore: {}),
-      serverUrl: () async => 'https://x.test',
-      email: () async => 'a@b.c',
-      accessToken: () async => 't',
+      diskToken: () async => 't',
       onTokenExpired: () async {},
-      transportFactory: (_) {
+      transportFactory: (t, p) {
         transportCalls++;
         throw StateError('network must not be touched in local mode');
       },
@@ -86,9 +84,7 @@ void main() {
     final o = SyncOrchestrator(
       db: db,
       session: MkSession(memStore: {}),
-      serverUrl: () async => 'https://x.test',
-      email: () async => 'a@b.c',
-      accessToken: () async => null, // нет токена и ротации -> no-op клиент
+      diskToken: () async => null, // нет токена диска -> no-op клиент
       onTokenExpired: () async {},
       localOnly: () async => await dao.metaGet('local_only') == '1',
       checkConnectivity: () async => [],
@@ -99,26 +95,18 @@ void main() {
     expect(o.status.phase, isNot('local'));
   });
 
-  testWidgets('логин: чекбокс «Хранить локально» есть и переключается',
-      (tester) async {
+  testWidgets('логин: базовый режим — чекбокса локального режима больше нет '
+      '(disk revision)', (tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(ProviderScope(
         overrides: [databaseProvider.overrideWithValue(db)],
         child: const MaterialApp(home: LoginScreen())));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('login-local-only')), findsOneWidget);
-    expect(find.text('Хранить локально'), findsOneWidget);
-    final box = tester.widget<CheckboxListTile>(
-        find.byKey(const Key('login-local-only')));
-    expect(box.value, isFalse);
-    await tester.tap(find.byKey(const Key('login-local-only')));
-    await tester.pump();
-    expect(
-        tester
-            .widget<CheckboxListTile>(
-                find.byKey(const Key('login-local-only')))
-            .value,
-        isTrue);
+    expect(find.byKey(const Key('login-local-only')), findsNothing);
+    // базовый путь настройки — пароль + аккаунт + токен диска
+    expect(find.byKey(const Key('login-account')), findsOneWidget);
+    expect(find.byKey(const Key('login-token')), findsOneWidget);
+    expect(find.byKey(const Key('login-create-vault')), findsOneWidget);
   });
 
   testWidgets('страница «Локальное хранилище» рендерится без папки',
@@ -191,8 +179,7 @@ void main() {
   testWidgets('настройки: тил «Локальное хранилище» только при local_only=1',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
-    await dao.metaSet('server_url', 'http://localhost');
-    await dao.metaSet('email', 'x@y.z');
+    await dao.metaSet('pn_account', 'default');
     Future<void> pump() async {
       await tester.pumpWidget(ProviderScope(
           overrides: [

@@ -15,14 +15,14 @@ import '../user_error.dart';
 /// stores them — rotation is the only way back), so the caller must not
 /// re-show this screen.
 class KitScreen extends StatefulWidget {
-  final String email;
-  final Future<ClientKit> Function(String email) generate;
+  final String account;
+  final Future<ClientKit> Function(String account) generate;
   final Future<void> Function(Uint8List fileBytes) exportFile;
   final void Function(ClientKit kit) onConfirmed;
 
   const KitScreen({
     super.key,
-    required this.email,
+    required this.account,
     required this.generate,
     required this.exportFile,
     required this.onConfirmed,
@@ -44,7 +44,7 @@ class _KitScreenState extends State<KitScreen> {
       _error = null;
     });
     try {
-      final kit = await widget.generate(widget.email);
+      final kit = await widget.generate(widget.account);
       AppLog.i('kit', 'Recovery Kit сгенерирован (коды показаны один раз)');
       if (!mounted) return;
       setState(() => _kit = kit);

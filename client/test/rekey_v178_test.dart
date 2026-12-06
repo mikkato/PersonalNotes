@@ -101,10 +101,9 @@ void main() {
 
   Future<void> pumpList(WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
-    await dao.metaSet('server_url', 'http://localhost');
-    await dao.metaSet('email', 'right@x.z');
+    await dao.metaSet('pn_account', 'right@x.z');
     container = makeContainer((e, p) async => _mkRight);
-    container.read(emailProvider.notifier).state = 'right@x.z';
+    container.read(accountProvider.notifier).state = 'right@x.z';
     await container.read(notesProvider.notifier).refresh();
     await tester.pumpWidget(UncontrolledProviderScope(
         container: container,
@@ -116,7 +115,7 @@ void main() {
     await seedSealed(dao, '01NOTESEALEDWITHRIGHTKEY0001', 'секрет', _mkRight);
     container = makeContainer((e, p) async => _mkWrong);
     final r = await container.read(rekeyServiceProvider)
-        .rekey(email: 'right@x.z', password: 'pw');
+        .rekey(account: 'right@x.z', password: 'pw');
     expect(r, RekeyResult.rejected);
     expect(session.mk, _mkWrong);
   });
@@ -125,15 +124,15 @@ void main() {
     await seedSealed(dao, '01NOTESEALEDWITHRIGHTKEY0002', 'секрет', _mkRight);
     container = makeContainer((e, p) async => _mkRight);
     final r = await container.read(rekeyServiceProvider)
-        .rekey(email: 'Right@X.Z', password: 'pw');
+        .rekey(account: 'Right@X.Z', password: 'pw');
     expect(r, RekeyResult.ok);
     expect(session.mk, _mkRight);
     // заметка после refresh читается
     final state = container.read(notesProvider);
     expect(state.notes.any((n) => n.undecryptable), isFalse);
     expect(state.notes.first.text, 'секрет');
-    // email сохранён в нижнем регистре
-    expect(await dao.metaGet('email'), 'right@x.z');
+    // account хранится как введён (trim, без нижнего регистра)
+    expect(await dao.metaGet('pn_account'), 'Right@X.Z');
   });
 
   test('rekey: кандидат, открывающий МЕНЬШЕ текущего ключа, отвергнут '
@@ -145,10 +144,10 @@ void main() {
     await seedSealed(dao, '01NOTESEALEDWITHWRONGKEY000B', 'третья', _mkWrong);
     container = makeContainer((e, p) async => _mkRight);
     final r = await container.read(rekeyServiceProvider)
-        .rekey(email: 'right@x.z', password: 'pw');
+        .rekey(account: 'right@x.z', password: 'pw');
     expect(r, RekeyResult.rejected);
     expect(session.mk, _mkWrong); // не заменён
-    expect(await dao.metaGet('email'), isNot('right@x.z')); // email не переписан
+    expect(await dao.metaGet('pn_account'), isNot('right@x.z')); // account не переписан
   });
 
   testWidgets('баннер виден на нечитаемых и исчезает после расшифровки',

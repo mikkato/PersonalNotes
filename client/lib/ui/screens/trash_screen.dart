@@ -71,12 +71,12 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
       builder: (ctx) => AlertDialog(
         key: const Key('trash-empty-confirm'),
         title: const Text('Очистить список?'),
-        // RE2026 H7: честная копия — purge-API на сервере ещё не реализован
-        // (см. комментарий класса), обещать удаление с сервера нельзя.
+        // disk revision: удаление из корзины = tombstone в контейнере —
+        // заметка исчезнет и на других устройствах после синхронизации
+        // (tombstone живёт 90 дней).
         content: Text('Заметок в списке: ${trashed.length}. '
-            'Они исчезнут из корзины на этом устройстве. На сервере '
-            'зашифрованные копии останутся до появления функции полной '
-            'очистки.'),
+            'Они исчезнут с этого устройства, а после синхронизации — '
+            'и на других устройствах.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
@@ -110,7 +110,9 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
               'meta': n.meta,
             })
         .toList();
-    await dao.deleteItems(trashed.map((n) => n.id).toList());
+    await ref
+        .read(orchestratorProvider)
+        .purgeLocal(trashed.map((n) => n.id).toList());
     await notes.refresh();
     if (!context.mounted) return;
     _showTempSnackBar(context,
@@ -197,7 +199,9 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
                           // дожить до disposal экрана, ref будет мёртв
                           final dao = ref.read(daoProvider);
                           final notes = ref.read(notesProvider.notifier);
-                          await dao.deleteItem(n.id);
+                          await ref
+                              .read(orchestratorProvider)
+                              .purgeLocal([n.id]);
                           await notes.refresh();
                           if (!context.mounted) return;
                           _showTempSnackBar(context,

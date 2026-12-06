@@ -1,17 +1,16 @@
-/// v1.2 ФИЧА 4: подсчёт байт синхронизации.
+/// v1.2 ФИЧА 4: подсчёт байт синхронизации (дисковый вариант).
 ///
-/// Считаем НЕ сырые сокеты, а канонические JSON-байты протокола: up =
-/// utf8(jsonEncode(jsonBody ?? {})), down = utf8(jsonEncode(resp.json ?? {})).
-/// Это детерминированно (не зависит от chunking/TLS/заголовков) и честно
-/// пропорционально полезной нагрузке каждого запроса.
+/// Обёртка над core.DiskTransport: up = байты PUT (контейнер), down = байты
+/// GET. Детерминированно: контейнер — один blob, размер считается по факту
+/// передачи. Статика totalUp/totalDown — накопитель за сессию процесса.
 library;
 
-import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:pncore/pncore.dart' as core;
 
-class CountingTransport implements core.Transport {
-  final core.Transport inner;
+class CountingDiskTransport implements core.DiskTransport {
+  final core.DiskTransport inner;
 
   /// байты ПОСЛЕДНЕГО цикла (экземпляр живёт один цикл — фабрика создаёт
   /// новый обёртыватель на каждый _client())
@@ -22,7 +21,7 @@ class CountingTransport implements core.Transport {
   static int totalUp = 0;
   static int totalDown = 0;
 
-  CountingTransport(this.inner);
+  CountingDiskTransport(this.inner);
 
   static void resetTotals() {
     totalUp = 0;
@@ -30,20 +29,24 @@ class CountingTransport implements core.Transport {
   }
 
   @override
-  Future<core.Resp> request(String method, String path,
-      {Map<String, String>? headers,
-      Map<String, dynamic>? jsonBody,
-      Map<String, String>? query}) async {
-    final u = utf8.encode(jsonEncode(jsonBody ?? const {})).length;
-    up += u;
-    totalUp += u;
-    final resp = await inner.request(method, path,
-        headers: headers, jsonBody: jsonBody, query: query);
-    final d = utf8.encode(jsonEncode(resp.json ?? const {})).length;
-    down += d;
-    totalDown += d;
-    return resp;
+  Future<Uint8List?> get() async {
+    final b = await inner.get();
+    if (b != null) {
+      down += b.length;
+      totalDown += b.length;
+    }
+    return b;
   }
+
+  @override
+  Future<void> put(Uint8List data) async {
+    up += data.length;
+    totalUp += data.length;
+    await inner.put(data);
+  }
+
+  @override
+  Future<String?> sha() => inner.sha();
 }
 
 /// «512 Б», «1,5 КБ», «2,3 МБ» — одна запятая, русские единицы.

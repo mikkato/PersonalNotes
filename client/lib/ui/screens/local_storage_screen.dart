@@ -101,7 +101,8 @@ class _LocalStorageScreenState extends ConsumerState<LocalStorageScreen> {
         padding: const EdgeInsets.all(16),
         children: [
           const Text(
-            'Режим «Хранить локально»: заметки не отправляются на сервер. '
+            'Режим «Хранить локально»: заметки не отправляются на '
+            'Яндекс.Диск. '
             'Регулярно делайте резервную копию — экспорт в папку ниже.',
             key: Key('local-storage-note'),
             style: TextStyle(fontWeight: FontWeight.bold),

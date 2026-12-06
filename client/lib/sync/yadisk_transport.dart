@@ -1,0 +1,166 @@
+/// Thin Yandex Disk transport for the E2EE container (pncore DiskTransport).
+///
+/// Contract (docs/disk-sync-revision.md):
+///  • GET  /v1/disk/resources?path=X           → meta; custom_properties.pnsha
+///    is the cached ciphertext sha256 (sha() cheap path; fallback = download
+///    and hash).
+///  • GET  /v1/disk/resources/download?path=X  → {href} → GET href = bytes.
+///  • GET  /v1/disk/resources/upload?path=X&overwrite=true → {href} → PUT
+///    bytes on the one-time href.
+///  • Authorization: OAuth <token> on every API call (the pre-authorized
+///    one-time hrefs are fetched as-is).
+/// Errors: 401/403 → [DiskAuthError] (re-authorize the OAuth token); other
+/// HTTP statuses → [DiskApiError]; socket-level failures → core.TransportError
+/// (the orchestrator classifies those as offline).
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart' as c;
+import 'package:pncore/pncore.dart' as core;
+
+const String yandexApiBase = 'https://cloud-api.yandex.net/v1/disk';
+const String defaultDiskPath = 'app:PersonalNotes/PersonalNotes.pnote';
+
+/// OAuth rejected (401/403) — the token must be replaced. Deliberately NOT a
+/// TransportError: pncore's sync() folds TransportError into
+/// {'network_error': true}; an auth failure must reach the caller instead
+/// (lock / re-authorization flow).
+class DiskAuthError implements Exception {
+  final int statusCode;
+  DiskAuthError(this.statusCode);
+  @override
+  String toString() => 'DiskAuthError($statusCode)';
+}
+
+/// Any other non-success HTTP answer from the Disk API.
+class DiskApiError implements Exception {
+  final int statusCode;
+  final String message;
+  DiskApiError(this.statusCode, [this.message = '']);
+  @override
+  String toString() => 'DiskApiError($statusCode): $message';
+}
+
+class YandexDiskTransport implements core.DiskTransport {
+  final String token;
+  final String path;
+  final HttpClient _client;
+
+  YandexDiskTransport({required this.token, this.path = defaultDiskPath,
+      HttpClient? client})
+      : _client = client ?? HttpClient();
+
+  Uri _api(String method, [Map<String, String> query = const {}]) =>
+      Uri.parse('$yandexApiBase$method').replace(queryParameters: {
+        'path': path,
+        ...query,
+      });
+
+  Future<({int status, Map<String, dynamic> json})> _apiJson(
+      String method, Uri uri,
+      {bool notFoundIsNull = false}) async {
+    HttpClientResponse resp;
+    try {
+      final req = await _clientUrl('GET', uri);
+      req.headers.set(HttpHeaders.authorizationHeader, 'OAuth $token');
+      resp = await req.close().timeout(const Duration(seconds: 30));
+    } on SocketException {
+      rethrow; // classified offline by the orchestrator
+    } on TimeoutException {
+      rethrow;
+    }
+    final body = await utf8.decoder.bind(resp).join();
+    Map<String, dynamic> json = const {};
+    if (body.isNotEmpty) {
+      try {
+        json = jsonDecode(body) as Map<String, dynamic>;
+      } catch (_) {}
+    }
+    if (resp.statusCode == 404 && notFoundIsNull) {
+      return (status: 404, json: const {});
+    }
+    _check(resp.statusCode, json);
+    return (status: resp.statusCode, json: json);
+  }
+
+  Future<HttpClientRequest> _clientUrl(String method, Uri uri) =>
+      _client.openUrl(method, uri).timeout(const Duration(seconds: 30));
+
+  void _check(int status, [Object? body]) {
+    if (status >= 200 && status < 300) return;
+    if (status == 401 || status == 403) throw DiskAuthError(status);
+    throw DiskApiError(status, '$body');
+  }
+
+  Future<Map<String, dynamic>?> _meta() async {
+    final r = await _apiJson('resources', _api('resources'),
+        notFoundIsNull: true);
+    if (r.status == 404) return null;
+    return r.json;
+  }
+
+  @override
+  Future<Uint8List?> get() async {
+    final meta = await _meta();
+    if (meta == null) return null;
+    String href = '';
+    final extra = meta['embedded'] is Map ? meta['embedded'] as Map : null;
+    final payload = extra ?? meta;
+    href = (payload['href'] as String?) ?? '';
+    if (href.isEmpty) {
+      href = _api('resources/download', const {}).toString();
+    }
+    final req = await _clientUrl('GET', Uri.parse(href));
+    final resp = await req.close().timeout(const Duration(seconds: 60));
+    _check(resp.statusCode);
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in resp) {
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
+  }
+
+  @override
+  Future<void> put(Uint8List data) async {
+    final r = await _apiJson(
+        'resources/upload', _api('resources/upload', {'overwrite': 'true'}));
+    final href = r.json['href'] as String?;
+    if (href == null || href.isEmpty) {
+      throw DiskApiError(200, 'upload: missing href');
+    }
+    final req = await _clientUrl('PUT', Uri.parse(href));
+    req.add(data);
+    final resp = await req.close().timeout(const Duration(seconds: 60));
+    final body = await utf8.decoder.bind(resp).join();
+    _check(resp.statusCode, body);
+    // best-effort: cache the ciphertext sha in custom_properties so sha()
+    // stays a cheap meta read for every device (Yandex has no ETag we trust).
+    try {
+      final sha = c.sha256.convert(data).toString();
+      await _apiJson(
+          'resources',
+          Uri.parse('$yandexApiBase/resources').replace(queryParameters: {
+            'path': path,
+            'custom_properties': jsonEncode({'pnsha': sha}),
+          }));
+    } catch (_) {}
+  }
+
+  @override
+  Future<String?> sha() async {
+    final meta = await _meta();
+    if (meta == null) return null;
+    final props = meta['custom_properties'];
+    if (props is Map && props['pnsha'] is String) {
+      return props['pnsha'] as String;
+    }
+    // fallback: hash what we download (expensive but honest)
+    final data = await get();
+    if (data == null) return null;
+    return c.sha256.convert(data).toString();
+  }
+}

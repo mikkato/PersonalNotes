@@ -1,6 +1,7 @@
-/// Regression tests for the A–F review round:
-/// (A) logout must wipe mk_unlock + biometric_unlock flag + tokens (clearAll),
-///     and UnlockScreen's biometric providers must not resurrect from cache;
+/// Regression tests for the A–F review round (disk revision):
+/// (A) logout must wipe mk_unlock + biometric_unlock flag + disk token
+///     (clearAll), and UnlockScreen's biometric providers must not resurrect
+///     from cache;
 /// (B) connectivity edge offline→online triggers a sync (injected stream);
 /// (C) SocketException during sync classifies phase='offline' with the real
 ///     dirtyCount from the dao (+ the «офлайн · N не синхр.» badge renders);
@@ -14,6 +15,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -28,6 +30,7 @@ import 'package:personalnotes/db/database.dart';
 import 'package:personalnotes/main.dart';
 import 'package:personalnotes/state/providers.dart';
 import 'package:personalnotes/sync/orchestrator.dart';
+import 'package:personalnotes/sync/yadisk_transport.dart';
 import 'package:personalnotes/ui/screens/notes_list.dart';
 import 'package:personalnotes/ui/screens/settings_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -56,50 +59,56 @@ Map<String, dynamic> metaOf(String title) => {
       'trashedAt': null,
     };
 
-/// Transport whose requests can throw (offline simulation) or script
-/// per-path answers; records method+path.
-class ScriptedTransport implements core.Transport {
-  final List<({String method, String path})> requests = [];
+/// In-memory DiskTransport with failure scripts (pattern of pn-core
+/// FakeDisk + ScriptedTransport.throwOnNth).
+class ScriptedDisk implements core.DiskTransport {
+  Uint8List? data;
+  int calls = 0;
 
-  /// throw this on the nth (1-based) request, if set
-  Object? throwOnNth;
-  void Function(String method, String path)? onThrow;
+  /// throw SocketException on the nth (1-based) call of any method, if set
+  int? throwOnNthCall;
+
+  /// DiskApiError thrown by put(), if set
+  Object? putError;
 
   @override
-  Future<core.Resp> request(String method, String path,
-      {Map<String, String>? headers,
-      Map<String, dynamic>? jsonBody,
-      Map<String, String>? query}) async {
-    requests.add((method: method, path: path));
-    if (throwOnNth != null && requests.length == throwOnNth) {
-      final e = onThrow;
-      if (e != null) e(method, path);
+  Future<Uint8List?> get() async {
+    await _tick();
+    return data;
+  }
+
+  @override
+  Future<void> put(Uint8List d) async {
+    await _tick();
+    final e = putError;
+    if (e != null) throw e;
+    data = d;
+  }
+
+  @override
+  Future<String?> sha() async {
+    await _tick();
+    return data == null ? null : sha256.convert(data!).toString();
+  }
+
+  Future<void> _tick() async {
+    calls++;
+    if (throwOnNthCall != null && calls == throwOnNthCall) {
       throw SocketException('offline test wall');
     }
-    if (path.startsWith('/api/sync/changes')) {
-      return core.Resp(200, {'changes': const [], 'nextCursor': 0});
-    }
-    return core.Resp(200, {
-      'id': jsonBody?['id'] ?? 'x',
-      'version': 7,
-      'openMeta': jsonBody?['openMeta'] ?? {},
-      'updatedAt': '2026-03-01T00:00:00.000Z',
-    });
   }
 }
 
 SyncOrchestrator makeOrch(AppDatabase db, MkSession session,
-    core.Transport t,
+    core.DiskTransport Function() disk,
     {Future<List<ConnectivityResult>> Function()? checkConnectivity,
     Stream<List<ConnectivityResult>> Function()? connectivityChanges}) {
   return SyncOrchestrator(
     db: db,
     session: session,
-    serverUrl: () async => 'http://test.local',
-    email: () async => 'x@y.z',
-    accessToken: () async => 'ACCESS-1',
+    diskToken: () async => 'DISK-TOK',
     onTokenExpired: () async {},
-    transportFactory: (_) => t,
+    transportFactory: (t, p) => disk(),
     checkConnectivity: checkConnectivity ??
         () async => const [ConnectivityResult.wifi],
     connectivityChanges:
@@ -138,21 +147,24 @@ void main() {
 
   // ---------- (A) logout wipes everything ----------
 
-  test('clearAll wipes mk + tokens + biometric MK copy from storage',
+  test('clearAll wipes mk + disk token + legacy tokens + biometric MK copy',
       () async {
     await session.setMk(_mk);
-    await session.saveAccessToken('ACC');
-    await session.saveRefreshToken('REF');
+    await session.saveDiskToken('DISK-TOK');
+    mem['pn.access'] = 'LEGACY-ACC';
+    mem['pn.refresh'] = 'LEGACY-REF';
     await session.storeBiometricMk(_mk);
     expect(mem['pn.mkHex'], isNotNull);
-    expect(mem['pn.access'], 'ACC');
-    expect(mem['pn.refresh'], 'REF');
+    expect(mem['pn.disk_token'], 'DISK-TOK');
     expect(mem['mk_unlock'], _hex(_mk));
     await session.clearAll();
     expect(session.unlocked, isFalse);
     expect(mem.containsKey('pn.mkHex'), isFalse);
-    expect(mem.containsKey('pn.access'), isFalse);
-    expect(mem.containsKey('pn.refresh'), isFalse);
+    expect(mem.containsKey('pn.disk_token'), isFalse);
+    expect(mem.containsKey('pn.access'), isFalse,
+        reason: 'legacy access token must not survive logout');
+    expect(mem.containsKey('pn.refresh'), isFalse,
+        reason: 'legacy refresh token must not survive logout');
     expect(mem.containsKey('mk_unlock'), isFalse,
         reason: 'mk_unlock must NOT survive logout (SECURITY MAJOR)');
   });
@@ -171,13 +183,11 @@ void main() {
     addTearDown(() => TestDefaultBinaryMessengerBinding
         .instance.defaultBinaryMessenger
         .setMockMethodCallHandler(authChannel, null));
-    await dao.metaSet('server_url', 'http://localhost');
-    await dao.metaSet('email', 'x@y.z');
+    await dao.metaSet('pn_account', 'default');
     await dao.metaSet('biometric_unlock', '1');
     session.mkOverrideForTest(_mk);
     await session.setMk(_mk);
-    await session.saveAccessToken('ACC');
-    await session.saveRefreshToken('REF');
+    await session.saveDiskToken('DISK-TOK');
     await session.storeBiometricMk(_mk);
     final container = ProviderContainer(overrides: [
       databaseProvider.overrideWithValue(db),
@@ -203,8 +213,7 @@ void main() {
     await tester.pumpAndSettle();
     // storage wiped
     expect(mem.containsKey('pn.mkHex'), isFalse);
-    expect(mem.containsKey('pn.access'), isFalse);
-    expect(mem.containsKey('pn.refresh'), isFalse);
+    expect(mem.containsKey('pn.disk_token'), isFalse);
     expect(mem.containsKey('mk_unlock'), isFalse);
     // dao flag deleted (UnlockScreen reads it via canBiometricUnlockProvider)
     expect(await dao.metaGet('biometric_unlock'), isNull);
@@ -213,7 +222,6 @@ void main() {
     expect(await container.read(biometricEnabledProvider.future), isFalse);
     // in-memory session locked out
     expect(session.mk, isNull);
-    expect(container.read(accessTokenProvider), isNull);
     expect(container.read(lockedProvider), isTrue);
   });
 
@@ -224,8 +232,8 @@ void main() {
     await session.setMk(_mk);
     await seedDirty(dao, '01AA00000000000000000001', 'первая');
     await seedDirty(dao, '02BB00000000000000000002', 'вторая');
-    final t = ScriptedTransport()..throwOnNth = 1;
-    final o = makeOrch(db, session, t);
+    final d = ScriptedDisk()..throwOnNthCall = 1;
+    final o = makeOrch(db, session, () => d);
     addTearDown(o.dispose);
     final emitted = <SyncStatus>[];
     final sub = o.statusStream.listen(emitted.add);
@@ -244,9 +252,9 @@ void main() {
       (tester) async {
     await session.setMk(_mk);
     await seedDirty(dao, '03CC00000000000000000003', 'заметка');
-    // orchestrator whose transport dies with SocketException on first request
-    final t = ScriptedTransport()..throwOnNth = 1;
-    final o = makeOrch(db, session, t);
+    // orchestrator whose transport dies with SocketException on first call
+    final d = ScriptedDisk()..throwOnNthCall = 1;
+    final o = makeOrch(db, session, () => d);
     addTearDown(o.dispose);
     final container = ProviderContainer(overrides: [
       databaseProvider.overrideWithValue(db),
@@ -276,14 +284,14 @@ void main() {
       'touching the transport', (tester) async {
     await session.setMk(_mk);
     await seedDirty(dao, '04DD00000000000000000004', 'локальная');
-    final t = ScriptedTransport();
-    final o = makeOrch(db, session, t,
+    final d = ScriptedDisk();
+    final o = makeOrch(db, session, () => d,
         checkConnectivity: () async => const [ConnectivityResult.none]);
     addTearDown(o.dispose);
     await o.syncNow();
     expect(o.status.phase, 'offline');
     expect(o.status.dirtyCount, 1);
-    expect(t.requests, isEmpty, reason: 'no doomed network round-trip');
+    expect(d.calls, 0, reason: 'no doomed network round-trip');
   });
 
   // ---------- (B) connectivity edge triggers sync ----------
@@ -291,10 +299,10 @@ void main() {
   test('offline→online edge fires a sync (GAP-2)', () async {
     await session.setMk(_mk);
     await seedDirty(dao, '05EE00000000000000000005', 'в очереди');
-    final t = ScriptedTransport();
+    final d = ScriptedDisk();
     final ctl = StreamController<List<ConnectivityResult>>();
     addTearDown(ctl.close);
-    final o = makeOrch(db, session, t,
+    final o = makeOrch(db, session, () => d,
         connectivityChanges: () => ctl.stream);
     addTearDown(o.dispose);
     o.startConnectivityWatch();
@@ -304,44 +312,38 @@ void main() {
     expect(o.status.phase, 'offline');
     ctl.add([ConnectivityResult.wifi]);
     // wait for the edge handler's syncNow to hit the transport
-    for (var i = 0; i < 50 && t.requests.isEmpty; i++) {
+    for (var i = 0; i < 50 && d.calls == 0; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
-    expect(t.requests, isNotEmpty,
+    expect(d.calls, greaterThan(0),
         reason: 'reconnect must drain the outbox immediately');
     for (var i = 0; i < 50 && o.status.phase != 'idle'; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
     expect(o.status.phase, 'idle');
+    expect(d.data, isNotNull, reason: 'container must land on the fake disk');
   });
 
-  // ---------- (D) partial progress persists on mid-sync failure ----------
+  // ---------- (D) failure keeps the dirty backlog ----------
 
-  testWidgets('HttpError mid-push still persists acked items (partial sync)',
+  testWidgets('DiskApiError 500 during push → phase error, dirty preserved',
       (tester) async {
     await session.setMk(_mk);
-    // ids sort: 01... pushes first, 02... throws HttpError during its PUT
-    await seedDirty(dao, '01AA00000000000000000001', 'ушла на сервер');
-    await seedDirty(dao, '02BB00000000000000000002', 'не ушла');
-    final o = makeOrch(db, session, _HttpErrorOnSecondPut());
+    await seedDirty(dao, '01AA00000000000000000001', 'не ушла');
+    final d = ScriptedDisk()..putError = DiskApiError(500, 'boom');
+    final o = makeOrch(db, session, () => d);
     addTearDown(o.dispose);
     await o.syncNow();
     expect(o.status.phase, 'error');
     expect(o.status.error, '500');
-    // (D) first item got its ack (version 7 from scripted 200) PERSISTED
-    // despite the mid-push throw — partial progress is not lost.
     final first = await (db.select(db.items)
           ..where((tbl) => tbl.id.equals('01AA00000000000000000001')))
         .getSingle();
-    expect(first.dirty, false, reason: 'acked item must not stay dirty');
-    expect(first.syncedVersion, 7);
-    // second item stays dirty (never acked)
-    final second = await (db.select(db.items)
-          ..where((tbl) => tbl.id.equals('02BB00000000000000000002')))
-        .getSingle();
-    expect(second.dirty, true);
-    expect(o.status.dirtyCount, 1,
-        reason: 'error path now reports the real dao backlog? (see note)');
+    expect(first.dirty, true,
+        reason: 'no ack without a confirmed write — stays dirty');
+    expect(o.status.dirtyCount, 1);
+    // partial persist wrote the state, the disk stayed untouched
+    expect(d.data, isNull);
   });
 
   // ---------- (E) WorkManager backoff decision ----------
@@ -364,36 +366,4 @@ void main() {
     // no plugin in test env → both false, but the second call MUST re-probe
     expect(first, second);
   });
-}
-
-/// Second PUT to item 02BB throws HttpError(500) — emulates a server error
-/// mid-push after the first item was already acked.
-class _HttpErrorOnSecondPut implements core.Transport {
-  int puts = 0;
-
-  @override
-  Future<core.Resp> request(String method, String path,
-      {Map<String, String>? headers,
-      Map<String, dynamic>? jsonBody,
-      Map<String, String>? query}) async {
-    if (path.startsWith('/api/sync/changes')) {
-      return core.Resp(200, {'changes': const [], 'nextCursor': 0});
-    }
-    if (method == 'PUT' || method == 'POST') {
-      puts++;
-      // v1.4: push создаёт element через POST /api/items (id в jsonBody),
-      // обновляет через PUT /api/items/<id> — ловим обе дороги для 02BB
-      final id = jsonBody?['id'] ?? path;
-      if ('$id'.endsWith('02BB00000000000000000002')) {
-        throw core.HttpError(500, {'error': 'boom'});
-      }
-      return core.Resp(200, {
-        'id': jsonBody?['id'] ?? 'x',
-        'version': 7,
-        'openMeta': jsonBody?['openMeta'] ?? {},
-        'updatedAt': '2026-03-01T00:00:00.000Z',
-      });
-    }
-    return core.Resp(200, {});
-  }
 }

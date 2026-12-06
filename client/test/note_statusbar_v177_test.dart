@@ -112,8 +112,7 @@ void main() {
     const nid = '01NOTEFORCLEANPREVIEW00001';
     await seed(dao, nid, '# План работ\nобычная строка предпросмотра');
     SharedPreferences.setMockInitialValues({});
-    await dao.metaSet('server_url', 'http://localhost');
-    await dao.metaSet('email', 'x@y.z');
+    await dao.metaSet('pn_account', 'default');
     await container.read(notesProvider.notifier).refresh();
     await tester.pumpWidget(UncontrolledProviderScope(
         container: container,
