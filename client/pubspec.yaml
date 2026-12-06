@@ -50,7 +50,7 @@ dependencies:
   # Dismissible — two directional actions with partial swipe + auto-close)
   flutter_slidable: ^5.2.0
   archive: ^4.7.1
-  file_picker: ^8.3.7
+  file_picker: ^11.0.3
   local_auth: 2.3.0
   package_info_plus: ^9.0.1
   open_filex: ^5.0.0
