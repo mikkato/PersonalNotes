@@ -6,14 +6,14 @@ jobs:
     defaults: {run: {working-directory: pn-core/py}}
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
       - run: uv run --frozen pytest -q
   mcp:
     runs-on: ubuntu-latest
     defaults: {run: {working-directory: mcp}}
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
       - run: uv run --frozen pytest -q
   pncore-dart:
     runs-on: ubuntu-latest
