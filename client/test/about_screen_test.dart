@@ -45,7 +45,7 @@ void main() {
   }
 
   Future<void> open(WidgetTester tester,
-      Future<({String tag, String apkUrl})?> Function() fetch,
+      Future<({String tag, String apkUrl, String? sha256})?> Function() fetch,
       {Future<String> Function(UpdateInfo, void Function(double))? downloadApk,
       Future<void> Function(String)? installer}) async {
     await tester.pumpWidget(MaterialApp(
@@ -77,7 +77,7 @@ void main() {
     var installCalls = 0;
     await open(
         tester,
-        () async => (tag: 'v9.9.9', apkUrl: 'https://example.com/app.apk'),
+        () async => (tag: 'v9.9.9', apkUrl: 'https://example.com/app.apk', sha256: null),
         downloadApk: (info, onProgress) async {
           dlCalls++;
           expect(info.apkUrl, 'https://example.com/app.apk');
@@ -108,7 +108,7 @@ void main() {
 
   testWidgets('same version says no updates', (tester) async {
     await open(tester, () async =>
-        (tag: 'v1.5.0', apkUrl: 'https://example.com/app.apk'));
+        (tag: 'v1.5.0', apkUrl: 'https://example.com/app.apk', sha256: null));
     await tester.tap(find.byKey(const Key('about-check-update')));
     await settle(tester);
     expect(find.byKey(const Key('about-check-note')), findsOneWidget);
@@ -120,7 +120,7 @@ void main() {
       (tester) async {
     await open(
         tester,
-        () async => (tag: 'v9.9.9', apkUrl: 'https://example.com/app.apk'),
+        () async => (tag: 'v9.9.9', apkUrl: 'https://example.com/app.apk', sha256: null),
         downloadApk: (i, p) async => throw Exception('SocketException'));
     await tester.tap(find.byKey(const Key('about-check-update')));
     await settle(tester);

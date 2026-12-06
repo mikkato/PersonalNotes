@@ -362,10 +362,15 @@ class SyncClient:
                 if ch.get("op") == "delete":
                     # B5-контракт: tombstone hard-delete — убираем item из модели.
                     stale = self.items.get(item_id)
-                    # Review MINOR (4): tombstone поверх не-аканутых локальных
-                    # правок — это конфликт, он обязан быть виден caller'у.
+                    # RE2026 H4 (паритет с dart v1.7.9 C4): tombstone поверх
+                    # не-аканутых локальных правок — правка переживает tombstone
+                    # как новый dirty-item (synced_version=0 → при push создастся
+                    # заново; серверный 409-merge отработает). Ранее py терял её.
                     if stale is not None and stale.dirty:
                         report["conflicted"].append(item_id)
+                        stale.synced_version = 0
+                        self.cursor = ch["seq"]
+                        continue
                     self.items.pop(item_id, None)
                     was_ghost = self.ghosts.pop(item_id, None) is not None
                     self._ghost_updated.pop(item_id, None)

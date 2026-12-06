@@ -89,6 +89,52 @@ def test_put_without_if_match_is_428(client, invite):
     assert client.get("/api/items", **h).json()["items"][0]["version"] == 1
 
 
+def test_put_without_body_is_400_and_body_untouched(client, invite):
+    """RE2026 H3: PUT с корректным If-Match, но без ключа 'body' ранее
+    молча затирал cipher_body в пустоту (default=''). Теперь — 400,
+    тело и версия не тронуты."""
+    data = register(client, invite)
+    it, h, x = _make_item(client, data)
+    r = client.put(f"/api/items/{it['id']}", {"kind": "note", "openMeta": {"pinned": True}},
+                   content_type="application/json", HTTP_IF_MATCH="1", **h)
+    assert r.status_code == 400 and r.json()["error"] == "body is required on PUT"
+    got = client.get("/api/items", **h).json()["items"][0]
+    assert got["version"] == 1 and got["body"] == x
+    # openMeta-only при явном текущем body — по-прежнему работает
+    r = client.put(f"/api/items/{it['id']}", {"body": x, "openMeta": {"pinned": True}},
+                   content_type="application/json", HTTP_IF_MATCH="1", **h)
+    assert r.status_code == 200 and r.json()["version"] == 2
+
+
+def test_item_wire_timestamps_are_utc_z(client, invite):
+    """RE2026 H5: клиентский LWW сравнивает updatedAt строково; сервер обязан
+    отдавать канонический UTC '...Z' (не '+03:00' от TIME_ZONE=Europe/Moscow)."""
+    data = register(client, invite)
+    it, h, x = _make_item(client, data)
+    for payload in (it, client.get("/api/items", **h).json()["items"][0]):
+        assert payload["createdAt"].endswith("Z") and "+03:00" not in payload["createdAt"]
+        assert payload["updatedAt"].endswith("Z") and "+03:00" not in payload["updatedAt"]
+
+
+def test_settings_require_secret_key(monkeypatch):
+    """RE2026 H1: без PN_SECRET_KEY settings падает, а не поднимается с
+    известным ключом; dev-фолбэк — только при явном PN_DEBUG=1."""
+    import importlib
+
+    import pnserver.settings as s
+    monkeypatch.delenv("PN_SECRET_KEY", raising=False)
+    monkeypatch.setenv("PN_DEBUG", "0")
+    with pytest.raises(Exception, match="PN_SECRET_KEY"):
+        importlib.reload(s)
+    monkeypatch.setenv("PN_DEBUG", "1")
+    importlib.reload(s)
+    assert s.SECRET_KEY.startswith("dev-insecure")   # dev-ветка жива
+    monkeypatch.setenv("PN_SECRET_KEY", "x" * 50)
+    monkeypatch.setenv("PN_DEBUG", "0")
+    importlib.reload(s)
+    assert s.SECRET_KEY == "x" * 50 and s.DEBUG is False
+
+
 def test_put_bad_if_match_still_400_and_stale_409(client, invite):
     data = register(client, invite)
     it, h, x = _make_item(client, data)

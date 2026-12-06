@@ -7,7 +7,7 @@ import json
 import httpx
 import pytest
 
-from pncore.crypto import mk_from_password, seal_note
+from pncore.crypto import mk_from_password, seal_note, unseal_note
 from pncore.sync import SyncClient, merge_open_meta
 
 from .test_sync import (EMAIL, PW, PAT, ITEM, META, FakeServer,  # noqa: F401
@@ -287,11 +287,12 @@ def test_tombstone_clean_item_no_ghost_stays_quiet(srv):
     assert rep["applied"] == []
 
 
-# ---------- review MINOR (4): tombstone поверх dirty — конфликт виден ----------
+# ---------- RE2026 H4: tombstone поверх dirty — правка переживает (dart-паритет) ----------
 
 def test_tombstone_over_dirty_local_reports_conflict(srv):
-    """Серверный tombstone затирает не-аканутые локальные правки: item обязан
-    попасть в report['conflicted'], а не исчезнуть молча."""
+    """RE2026 H4 (паритет с dart v1.7.9 C4): tombstone поверх не-аканутых
+    локальных правок — правка переживает tombstone как новый dirty-item
+    (synced_version=0 → push пересоздаст запись), а не теряется."""
     c1 = make_client(srv)
     c1.new_note(ITEM, "server copy", META)
     c1.push()
@@ -303,7 +304,11 @@ def test_tombstone_over_dirty_local_reports_conflict(srv):
                         "item": {"id": ITEM, "deleted": True}})
     rep = c2.pull()
     assert ITEM in rep["conflicted"]
-    assert ITEM not in c2.items                          # delete всё равно побеждает
+    kept = c2.items[ITEM]
+    assert kept.dirty and kept.synced_version == 0
+    c2.push()                                          # пересоздаёт на сервере
+    text, _ = unseal_note(ITEM, MK, srv.items[ITEM]["body"])
+    assert text == "unacked local edit"
 
 
 def test_tombstone_over_clean_local_not_conflicted(srv):

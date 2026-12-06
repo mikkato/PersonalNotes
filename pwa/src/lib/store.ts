@@ -79,7 +79,14 @@ export class SyncStore {
     if (!raw) return;
     try {
       const s = JSON.parse(raw) as PersistedState;
-      if (s.v !== 1) return;
+      if (s.v !== 1) {
+        // RE2026 H11: неизвестная версия схемы — НЕ молча стартовать с
+        // чистого листа: первый же flush перезаписал бы снимок и потерял
+        // dirty-правки. Сохраняем сырьё под backup-ключом до ручного/
+        // миграционного разбора.
+        this.kv.setItem(STATE_KEY + '.bak-v' + String(s.v), raw);
+        return;
+      }
       this.items = new Map(s.items.map((i) => [i.id, i]));
       this.ghosts = new Map(s.ghosts);
       this.cursor = s.cursor;
@@ -90,6 +97,11 @@ export class SyncStore {
     }
   }
 
+  /** Вызывается при переполнении kv (QuotaExceeded) — UI обязан предупредить:
+   * dirty-правки остаются только в памяти и потеряются при закрытии вкладки.
+   * RE2026 H11. */
+  onQuotaError: (() => void) | null = null;
+
   flush(): void {
     const s: PersistedState = {
       v: 1,
@@ -98,7 +110,13 @@ export class SyncStore {
       cursor: this.cursor,
       failedDecrypts: [...this.failedDecrypts],
     };
-    this.kv.setItem(STATE_KEY, JSON.stringify(s));
+    // RE2026 H11: квота localStorage (~5 МБ) не должна ронять автосейв —
+    // правки переживают в памяти; тихий провал хуже явного предупреждения.
+    try {
+      this.kv.setItem(STATE_KEY, JSON.stringify(s));
+    } catch {
+      this.onQuotaError?.();
+    }
   }
 
   wipe(): void {

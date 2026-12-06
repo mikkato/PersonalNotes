@@ -287,7 +287,15 @@ export class SyncClient {
         const id = s.id;
         if (ch.op === 'delete') {
           const stale = this.store.items.get(id);
-          if (stale?.dirty) report.conflicted.push(id);
+          // RE2026 H4 (паритет с dart v1.7.9 C4): tombstone поверх не-аканутых
+          // локальных правок — правка переживает tombstone как новый dirty-item
+          // (syncedVersion=0 → при push создастся заново). Ранее PWA теряла её.
+          if (stale?.dirty) {
+            report.conflicted.push(id);
+            stale.syncedVersion = 0;
+            this.store.cursor = ch.seq;
+            continue;
+          }
           this.store.items.delete(id);
           this.store.ghosts.delete(id);
           this.decCache.delete(id);

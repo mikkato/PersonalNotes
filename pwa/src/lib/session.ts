@@ -36,6 +36,17 @@ export function createSession(
   const api = new ApiClient({ baseUrl: opts.baseUrl, fetchImpl: opts.fetchImpl });
   const store = new SyncStore(opts.kv ?? defaultKv());
   store.load();
+  // RE2026 H11: переполнение localStorage — честное одноразовое уведомление
+  // (pendingNotice — штатный канал честных notice этого UI).
+  let quotaWarned = false;
+  store.onQuotaError = () => {
+    if (quotaWarned) return;
+    quotaWarned = true;
+    pendingNotice = 'Локальное хранилище переполнено — несохранённые правки '
+      + 'живут только до закрытия вкладки. Подключитесь к сети и дождитесь '
+      + 'синхронизации.';
+    console.warn('sync store: localStorage quota exceeded');
+  };
   let client: SyncClient | null = null;
   let syncing: Promise<SyncReport | null> | null = null;
   let pendingNotice: string | null = null;

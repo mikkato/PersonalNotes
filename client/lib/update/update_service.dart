@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -16,7 +18,11 @@ class UpdateInfo {
   final String version; // 'v1.7.5'
   final String apkUrl;
   final int sizeBytes;
-  const UpdateInfo(this.version, this.apkUrl, this.sizeBytes);
+  // RE2026 H8: sha256-дайджест APK из текста релиза ('sha256: <hex>');
+  // null — в релизе его нет (старые релизы), проверка пропускается с логом.
+  final String? sha256Hex;
+  const UpdateInfo(this.version, this.apkUrl, this.sizeBytes,
+      [this.sha256Hex]);
 }
 
 class UpdateService {
@@ -52,6 +58,12 @@ class UpdateService {
         ? _jsonDecode(r.data as String)
         : r.data as Map<String, dynamic>;
     final tag = data['tag_name'] as String? ?? '';
+    // RE2026 H8: sha256 APK публикуется в теле релиза ('sha256: <64 hex>').
+    final digest =
+        RegExp(r'sha256:\s*([0-9a-fA-F]{64})').firstMatch(
+                data['body'] as String? ?? '')?
+            .group(1)
+            ?.toLowerCase();
     final assets = (data['assets'] as List? ?? const []);
     for (final a in assets) {
       final name = a['name'] as String? ?? '';
@@ -61,10 +73,28 @@ class UpdateService {
       final size = (a['size'] as num?)?.toInt() ?? 0;
       if (url.isEmpty || code == null) continue;
       AppLog.i('update', 'текущая версия ${pi.version} ($cur), релиз $tag ($code)');
-      if (code > cur) return UpdateInfo(tag, url, size);
+      if (code > cur) return UpdateInfo(tag, url, size, digest);
       return null;
     }
     return null;
+  }
+
+  /// Инкрементальный sha256 по файлу (APK десятки МБ — без readAsBytes
+  /// целиком). Только dart:stdlib + crypto (convert — transitive, не зовём).
+  static Future<String> sha256OfFile(String path) async {
+    final completer = Completer<String>();
+    final out = ByteConversionSink.withCallback((bytes) => completer.complete(
+        bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join()));
+    final input = sha256.startChunkedConversion(out);
+    try {
+      await for (final chunk in File(path).openRead()) {
+        input.add(chunk);
+      }
+      input.close();
+    } catch (e, st) {
+      if (!completer.isCompleted) completer.completeError(e, st);
+    }
+    return completer.future;
   }
 
   static dynamic _jsonDecode(String s) => jsonDecode(s);
@@ -86,6 +116,19 @@ class UpdateService {
       },
       options: Options(receiveTimeout: const Duration(minutes: 10)),
     );
+    // RE2026 H8: целостность артефакта — без сверки sha256 любой подменённый
+    // релиз (компрометация аккаунта/CI) ставился как «официальное обновление».
+    if (info.sha256Hex == null) {
+      AppLog.i('update', 'в релизе ${info.version} нет sha256 — проверка пропущена');
+    } else {
+      final got = await sha256OfFile(f.path);
+      if (got != info.sha256Hex) {
+        await f.delete();
+        AppLog.e('update', StateError('sha256 mismatch: $got'));
+        throw StateError('Контрольная сумма APK не совпала — установка отменена');
+      }
+      AppLog.i('update', 'sha256 APK совпал');
+    }
     AppLog.i('update', 'APK скачан: ${await f.length()} байт');
     return f;
   }

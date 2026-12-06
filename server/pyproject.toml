@@ -23,5 +23,5 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-DJANGO_SETTINGS_MODULE = "pnserver.settings"
+DJANGO_SETTINGS_MODULE = "pnserver.test_settings"
 pythonpath = ["."]

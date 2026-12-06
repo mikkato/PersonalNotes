@@ -261,14 +261,23 @@ describe('pull (§6, R1.1-1)', () => {
     expect(store.cursor).toBe(2);
   });
 
-  it('tombstone over dirty local → conflicted + still removed (R1.1)', async () => {
+  it('tombstone over dirty local → conflicted + edit SURVIVES as re-creatable dirty item (RE2026 H4)', async () => {
     const it = sync.newNote('mine', META);
     await sync.push();
     sync.setNote(it.id, 'mine edited offline', META);
     server.hardDelete(it.id);
     const rep = await sync.pull();
     expect(rep.conflicted).toEqual([it.id]);
-    expect(store.items.has(it.id)).toBe(false);
+    // Правка переживает tombstone (паритет с dart v1.7.9 C4): item остаётся
+    // dirty со syncedVersion=0 → push создаст его заново.
+    const kept = sync.mustGet(it.id);
+    expect(kept.dirty).toBe(true);
+    expect(kept.syncedVersion).toBe(0);
+    expect(unsealNote(it.id, MK, kept.body).text).toBe('mine edited offline');
+    const rep2 = await sync.push();
+    expect(rep2.pushed).toEqual([it.id]);
+    expect(unsealNote(it.id, MK, server.items.get(it.id)!.body).text)
+      .toBe('mine edited offline');
   });
 
   it('dirty local + remote change → merge path, stays dirty for next push', async () => {

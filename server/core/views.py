@@ -1,7 +1,7 @@
 import asyncio, base64, functools, hmac, json, logging, time
-from datetime import timedelta
+from datetime import timedelta, timezone as _dt_timezone
 from django.conf import settings
-from django.db import OperationalError, transaction
+from django.db import IntegrityError, OperationalError, transaction
 from django.db.models import Max, Prefetch
 from django.db.models.functions import Mod
 from django.http import JsonResponse, HttpResponse, StreamingHttpResponse
@@ -397,6 +397,14 @@ def _published_slug(it: Item):
     return pp
 
 
+def _iso_utc_z(dt):
+    """RE2026 H5: клиентский LWW (merge.py::_lww) СТРКОВО сравнивает updatedAt.
+    Клиенты шлют '...Z' (UTC), а settings.TIME_ZONE=Europe/Moscow заставлял
+    isoformat() печатать '+03:00' — серверная метка казалась 'новее' на 3 часа.
+    Все wire-метки — канонический UTC с суффиксом Z."""
+    return dt.astimezone(_dt_timezone.utc).isoformat().replace("+00:00", "Z")
+
+
 def _item_payload(it: Item, seq=None):
     """A1 (PERF_RELIABILITY): seq передаётся из контекста (Change.seq / annotate) —
     больше никакого `it.changes.order_by('-seq').first()` на каждую строку (N+1)."""
@@ -406,7 +414,7 @@ def _item_payload(it: Item, seq=None):
             "version": it.version, "seq": seq,
             "deleted": it.deleted,
             "publishedSlug": _published_slug(it),
-            "createdAt": it.created_at.isoformat(), "updatedAt": it.updated_at.isoformat()}
+            "createdAt": _iso_utc_z(it.created_at), "updatedAt": _iso_utc_z(it.updated_at)}
 
 def _conflict_payload(it: Item):
     """409-ветка (редкая): seq берём одним запросом — это не горячий путь."""
@@ -441,12 +449,17 @@ def items_collection(request):
         return _err("id must be a ULID")
     if request.user.items.filter(id=item_id).exists():
         return _err("exists", 409)
-    with transaction.atomic():
-        it = Item.objects.create(id=item_id, user=request.user, kind=d["kind"],
-                                 open_meta=d.get("open_meta") or {},
-                                 cipher_body=base64.b64decode(d["body"]))
-        ch = write_change(it)
-        _store_revision(it)
+    try:
+        with transaction.atomic():
+            it = Item.objects.create(id=item_id, user=request.user, kind=d["kind"],
+                                     open_meta=d.get("open_meta") or {},
+                                     cipher_body=base64.b64decode(d["body"]))
+            ch = write_change(it)
+            _store_revision(it)
+    except IntegrityError:
+        # RE2026 S6: exists()-проверка выше — TOCTOU; гонка двух POST с одним
+        # ULID давала IntegrityError→500 и обрыв push-батча на клиенте.
+        return _err("exists", 409)
     # A3: seq уже в вернувшемся Change — не переспрашиваем БД ради bus.publish.
     bus.publish(request.user.id, ch.seq)
     return JsonResponse(_item_payload(it, ch.seq), status=201)
@@ -470,6 +483,11 @@ def item_detail(request, item_id):
         # MAJOR (SECURITY): blind PUT запрещён — клиенты (pwa/flutter) всегда
         # шлют If-Match; 428 Precondition Required (RFC 6585 §3).
         return _err("If-Match required", 428)
+    if "body" not in request.data:
+        # RE2026 H3: PUT без явного body ранее молча затирал тело заметки в
+        # пустоту (Base64BodyField default=""). Тело меняется только когда оно
+        # явно прислано; meta-only правки шлют body текущим значением.
+        return _err("body is required on PUT")
     try:
         base = int(if_match)
     except ValueError:

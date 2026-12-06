@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:personalnotes/update/update_service.dart';
 
@@ -84,5 +86,28 @@ void main() {
           ..httpClientAdapter = _JsonAdapter(gh('v1.7.6')));
     final info = await svc.check();
     expect(info!.version, 'v1.7.6');
+  });
+
+  test('check: sha256 из тела релиза извлекается (RE2026 H8)', () async {
+    final body = gh('v1.8.4');
+    body['body'] = 'Что сделано\nsha256: ${'ab' * 32}\n';
+    final svc = UpdateService(dio: Dio()..httpClientAdapter = _JsonAdapter(body));
+    final info = await svc.check();
+    expect(info!.sha256Hex, 'ab' * 32);
+    // без sha256 в теле — null (старые релизы), проверка пропустится
+    final svc2 = UpdateService(
+        dio: Dio()..httpClientAdapter = _JsonAdapter(gh('v1.8.4')));
+    expect((await svc2.check())!.sha256Hex, isNull);
+  });
+
+  test('sha256OfFile: инкрементный дайджест совпадает с crypto.sha256',
+      () async {
+    final f = File('${Directory.systemTemp.path}/pn_sha_test.bin');
+    final data = List<int>.generate(300 * 1024, (i) => i % 251);
+    await f.writeAsBytes(data);
+    // ожидаемое — независимая библиотечная реализация
+    final expected = sha256.convert(Uint8List.fromList(data)).toString();
+    expect(await UpdateService.sha256OfFile(f.path), expected);
+    await f.delete();
   });
 }

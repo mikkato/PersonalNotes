@@ -71,8 +71,12 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
       builder: (ctx) => AlertDialog(
         key: const Key('trash-empty-confirm'),
         title: const Text('Очистить список?'),
+        // RE2026 H7: честная копия — purge-API на сервере ещё не реализован
+        // (см. комментарий класса), обещать удаление с сервера нельзя.
         content: Text('Заметок в списке: ${trashed.length}. '
-            'Они исчезнут из корзины; на сервере они будут удалены.'),
+            'Они исчезнут из корзины на этом устройстве. На сервере '
+            'зашифрованные копии останутся до появления функции полной '
+            'очистки.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),

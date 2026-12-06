@@ -255,6 +255,11 @@ class _LlmEndpointScreenState extends ConsumerState<LlmEndpointScreen> {
         baseUrl: _url.text, model: _model.text, enabled: true);
     if (_hasNewKey) {
       await ref.read(llmSettingsProvider.notifier).setApiKey(_key.text.trim());
+    } else if (cur.baseUrl.isNotEmpty && cur.baseUrl != _url.text.trim()) {
+      // RE2026 S15 (risk register §2): ключ привязан к хосту. Сменили
+      // эндпоинт и не ввели новый ключ — старый обязан быть стёрт,
+      // иначе секрет провайдера А уедет провайдеру Б.
+      await ref.read(llmSettingsProvider.notifier).setApiKey('');
     }
     AppLog.i('llm', 'эндпоинт сохранён и включён: $host');
     if (!mounted) return;

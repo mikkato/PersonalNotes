@@ -274,8 +274,9 @@ Future<String?> _migrateDialog(BuildContext context) {
               key: const Key('migrate-go'),
               onPressed: () async {
                 final url = urlCtl.text.trim();
-                if (!url.startsWith('https://') &&
-                    !url.startsWith('http://')) {
+                // RE2026 S15 (risk register §8.2): только https — пароль
+                // migrate-сервера не должен уходить по plaintext.
+                if (!url.startsWith('https://')) {
                   setDlg(() {
                     errUrl = 'URL должен начинаться с https://';
                     errPw = null;

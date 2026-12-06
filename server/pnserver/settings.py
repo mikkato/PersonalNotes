@@ -3,8 +3,18 @@ from pathlib import Path
 from datetime import timedelta
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-SECRET_KEY = os.environ.get("PN_SECRET_KEY", "dev-insecure-change-me-0123456789abcdef")
-DEBUG = os.environ.get("PN_DEBUG", "1") == "1"
+# RE2026 H1: без явных env — падать, а не подниматься с известным HMAC-ключом
+# (подделка JWT для любого sub) и DEBUG-трассировками. Dev-фолбэк SECRET_KEY
+# допускается ТОЛЬКО при явно включённом PN_DEBUG=1.
+DEBUG = os.environ.get("PN_DEBUG", "0") == "1"
+SECRET_KEY = os.environ.get("PN_SECRET_KEY", "")
+if not SECRET_KEY:
+    if DEBUG:
+        SECRET_KEY = "dev-insecure-change-me-0123456789abcdef"
+    else:
+        from django.core.exceptions import ImproperlyConfigured
+        raise ImproperlyConfigured(
+            "PN_SECRET_KEY is required (set PN_DEBUG=1 only for local dev)")
 ALLOWED = os.environ.get("PN_ALLOWED_HOSTS", "localhost,127.0.0.1,jin.mytolm.ru")
 ALLOWED_HOSTS = [h for h in ALLOWED.split(",") if h]
 

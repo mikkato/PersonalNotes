@@ -1,5 +1,18 @@
 # Risk register: отправка содержимого заметок во внешний LLM-эндпоинт
 
+> **СТАТУС 2026-12-06 (RE2026): реестр устарел как «анализ до реализации» — фича
+> реализована (client/lib/llm/, ui/llm_actions.dart, v1.7.3–v1.8.3).**
+> Ревью кода 06.12.2026 подтвердило закрытыми: R1 (consent с точным host,
+> default-off), R7 (https-only валидатор + тесты), R8 (согласие только на
+> границах), §8.1 (allowBackup=false + dataExtractionRules).
+> Закрыто сегодня: R4 — separating-правило «заметка = данные» в каждом
+> system-промпте + маркеры <<<NOTE>>>, фолбэк «сырой вывод вместо JSON»
+> убран (llm_actions.dart), migrate-диалог https-only (settings_screen.dart),
+> старый API-ключ стирается при смене эндпоинта (llm_endpoint_screen.dart).
+> Открыто: R9 (предпросмотр payload), machine-generated флаг, max_tokens/
+> лимиты стоимости, widget-тесты consent-цикла. Proxy-режима (R5/R6) нет —
+> риски неактуальны до его появления.
+
 Дата: 2026-11-30. Статус: анализ до реализации (в `client/lib/` кода фичи нет — grep `openai|llm|api_key` пуст).
 Обоснование: `lib/crypto/session.dart`, `lib/crypto/kit.dart`, `lib/state/providers.dart`,
 `lib/ui/screens/settings_screen.dart`, `lib/db/schema.dart`, `pn-core/dart/lib/src/crypto.dart`,

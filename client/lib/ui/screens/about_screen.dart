@@ -25,7 +25,8 @@ class AboutScreen extends StatefulWidget {
 
   /// инъектируемый fetch последней версии (тесты); по умолчанию — GitHub API.
   /// apkUrl — прямой адрес .apk-ассета релиза ('' если ассета нет).
-  final Future<({String tag, String apkUrl})?> Function()? fetchLatest;
+  final Future<({String tag, String apkUrl, String? sha256})?> Function()?
+      fetchLatest;
 
   /// инъектируемый сервис (тесты) — скачивание APK
   final UpdateService? service;
@@ -44,7 +45,7 @@ class AboutScreen extends StatefulWidget {
 const kRepoReleasesLatest =
     'https://github.com/mikkato/PersonalNotes/releases/latest';
 
-Future<({String tag, String apkUrl})?> _githubLatest() async {
+Future<({String tag, String apkUrl, String? sha256})?> _githubLatest() async {
   final r = await http.get(
     Uri.parse('https://api.github.com/repos/mikkato/PersonalNotes/releases/latest'),
     headers: const {'Accept': 'application/vnd.github+json'},
@@ -60,7 +61,12 @@ Future<({String tag, String apkUrl})?> _githubLatest() async {
       break;
     }
   }
-  return (tag: tag, apkUrl: apk);
+  // RE2026 H8: sha256 из тела релиза — download() сверит контрольную сумму.
+  final sha = RegExp(r'sha256:\s*([0-9a-fA-F]{64})')
+      .firstMatch(j['body'] as String? ?? '')
+      ?.group(1)
+      ?.toLowerCase();
+  return (tag: tag, apkUrl: apk, sha256: sha);
 }
 
 /// «v1.5.0» -> (1,5,0, build=0). Не-числовые хвосты отбрасываются.
@@ -143,7 +149,9 @@ class _AboutScreenState extends State<AboutScreen> {
         // APK-ассет берём из того же ответа — второго запроса нет
         setState(() {
           _checking = false;
-          _update = r.apkUrl.isEmpty ? null : UpdateInfo(r.tag, r.apkUrl, 0);
+          _update = r.apkUrl.isEmpty
+              ? null
+              : UpdateInfo(r.tag, r.apkUrl, 0, r.sha256);
           _checkNote =
               r.apkUrl.isEmpty ? 'на релизе нет APK-файла' : null;
           _apkPath = null;
