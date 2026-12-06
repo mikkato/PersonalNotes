@@ -1,6 +1,7 @@
-"""Точка входа MCP-сервера (PAT_MCP_DESIGN §4.3): stdio-обёртка FastMCP.
+"""Точка входа MCP-сервера (disk-sync-revision): stdio-обёртка FastMCP.
 
 Чистые инструменты — в pnmcp/tools.py; здесь только @mcp.tool()-обёртки и Session.
+Публикации (publish/unpublish) удалены вместе с сервером.
 """
 from __future__ import annotations
 
@@ -88,20 +89,6 @@ def trash_note(id: str) -> dict:  # noqa: A002
 def restore_note(id: str) -> dict:  # noqa: A002
     """Восстановить из корзины (scopes read+write): {id, version, deleted:false}."""
     return tools.restore_note(_sess(), id)
-
-
-@mcp.tool()
-def publish_note(id: str, slug: str | None = None) -> dict:  # noqa: A002
-    """Опубликовать HTML-снапшот заметки (scope publish):
-    {id, slug, url, publishedSlug}. Markdown рендерится клиентски, pn://-ссылки
-    на опубликованные заметки конвертируются в /p/<slug>/."""
-    return tools.publish_note(_sess(), id, slug=slug)
-
-
-@mcp.tool()
-def unpublish_note(id: str) -> dict:  # noqa: A002
-    """Снять публикацию (scope publish): {id, published:false}."""
-    return tools.unpublish_note(_sess(), id)
 
 
 def main() -> None:

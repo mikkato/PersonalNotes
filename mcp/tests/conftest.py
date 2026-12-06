@@ -1,26 +1,28 @@
-"""FakeServer (httpx.MockTransport, паттерн pn-core test_sync) + Session-фикстуры.
+"""FakeDisk (in-memory blob get/put/sha, паттерн pn-core test_disk) + Session-фикстуры.
 
-Живой Django не поднимаем (§7.3): мок держит M0 wire-шейпы, проверяет PAT-заголовок
-и считает запросы для гейт-тестов.
+Яндекс.Диск не трогаем: мок держает контракт транспорта pncore.disk
+(get/put/sha), считает обращения для гейт-тестов и умеет симулировать сетевой
+отказ (offline=True).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 
-import httpx
 import pytest
 
-from pncore.crypto import KEY_LEN, NONCE_LEN, VERSION_BYTE, _rand, _x_encrypt
-from pncore.sync import SyncClient
+from pncore.crypto import (KEY_LEN, NONCE_LEN, VERSION_BYTE, _rand, _x_encrypt,
+                           mk_from_password)
+from pncore.disk import DiskSyncClient
+from pncore.sync import LocalItem
 
 from pnmcp.cache import LocalCache
 from pnmcp.client import Session
 from pnmcp.config import Config
 
-EMAIL = "mcp@example.com"
+ACCOUNT = "mcp@example.com"      # MK-salt: стабильный аккаунтный id (PN_ACCOUNT)
 PW = "s3cret-ключ-mcp"
-PAT = "pn_" + "Q" * 43
-AUTH_ENDPOINTS = ("/api/items", "/api/sync/changes")
+MK = mk_from_password(ACCOUNT, PW)
 
 
 def seal_tagfolder(item_id: str, mk: bytes, name: str, index: int,
@@ -44,162 +46,74 @@ def seal_tagfolder(item_id: str, mk: bytes, name: str, index: int,
     return base64.b64encode(env).decode()
 
 
-class FakeServer:
-    """M0 wire shape + PAT branch + request counter (для тестов scope-гейта/TTL).
-    deny_write=True — POST/PUT /api/items отвечают 403 insufficient scope
-    (эмуляция серверного scope-гейта, review MINOR-9)."""
+class FakeDisk:
+    """Удалённый blob: get/put/sha (контракт pncore.disk) + счётчики операций;
+    offline=True — OSError (TransportError-эквивалент) на любом обращении."""
 
     def __init__(self):
-        self.items: dict[str, dict] = {}
-        self.seq = 0
-        self.changes: list[dict] = []
-        self.requests = 0          # all requests
-        self.authed = 0            # authed data-endpoint requests
-        self.deny_write = False    # 403-ветка на write-эндпоинтах
-        self.deny_publish = False  # 403-ветка на /publish (эмуляция scope-гейта)
-        self.published: dict[str, dict] = {}   # slug -> {item, html}
-        self.publish_calls: list[dict] = []    # история /publish-запросов
+        self.data: bytes | None = None
+        self.gets = 0
+        self.puts = 0
+        self.shas = 0
+        self.offline = False
 
-    def _log(self, request, authed=False):
-        self.requests += 1
-        if authed:
-            self.authed += 1
+    def _check(self):
+        if self.offline:
+            raise ConnectionError("disk unreachable")
 
-    def _item_with_slug(self, iid: str) -> dict:
-        it = self.items[iid]
-        slug = next((s for s, p in self.published.items()
-                     if p["item"] == iid), None)
-        return {**it, "publishedSlug": slug}
+    def get(self):
+        self._check()
+        self.gets += 1
+        return self.data
 
-    def _publish_state(self, iid: str, published: bool, slug: str | None):
-        """Обновить openMeta.published + version + change (как серверный view)."""
-        cur = self.items[iid]
-        meta = {**(cur.get("openMeta") or {}), "published": published}
-        it = {**cur, "openMeta": meta, "version": cur["version"] + 1,
-              "updatedAt": "2026-01-07T00:00:00.000Z"}
-        self.items[iid] = it
-        self.add_change("upsert", self._item_with_slug(iid))
-        return it
+    def put(self, data):
+        self._check()
+        self.puts += 1
+        self.data = data
 
-    def add_change(self, op, item, created=None):
-        self.seq += 1
-        item = {**item}
-        if created:
-            item["createdAt"] = created
-        self.changes.append({"op": op, "seq": self.seq, "item": item})
-        return self.seq
+    def sha(self):
+        self._check()
+        self.shas += 1
+        return None if self.data is None else hashlib.sha256(self.data).hexdigest()
 
-    def seed(self, item_id, kind, body_b64, open_meta=None, version=1,
-             created=None):
-        it = {"id": item_id, "kind": kind, "openMeta": open_meta or {},
-              "body": body_b64, "version": version,
-              "updatedAt": "2026-01-01T00:00:00.000Z"}
-        if created:
-            it["createdAt"] = created
-        self.items[item_id] = it
-        self.add_change("upsert", it, created=created)
-        return it
-
-    def handle(self, request: httpx.Request) -> httpx.Response:
-        p = request.url.path
-        self._log(request)
-        authed = p.startswith(AUTH_ENDPOINTS)
-        if authed:
-            self.authed += 1
-            if request.headers.get("Authorization") != f"Bearer {PAT}":
-                return httpx.Response(401, json={"error": "bad token"})
-            if (self.deny_write and p.startswith("/api/items")
-                    and request.method in ("POST", "PUT")):
-                return httpx.Response(403, json={"error": "insufficient scope"})
-        if p == "/api/items" and request.method == "POST":
-            b = json.loads(request.content)
-            iid = b["id"]
-            if iid in self.items:
-                return httpx.Response(409, json={"error": "exists",
-                                                 "server": self.items[iid]})
-            it = {"id": iid, "kind": b["kind"], "openMeta": b.get("openMeta", {}),
-                  "body": b["body"], "version": 1,
-                  "updatedAt": "2026-01-01T00:00:00.000Z"}
-            self.items[iid] = it
-            self.add_change("upsert", it)
-            return httpx.Response(201, json=it)
-        if p.startswith("/api/items/"):
-            iid = p.split("/")[3]
-            if request.method == "PUT":
-                cur = self.items.get(iid)
-                if cur is None:
-                    return httpx.Response(404, json={"error": "not found"})
-                if_match = request.headers.get("If-Match")
-                if if_match is not None and int(if_match) != cur["version"]:
-                    return httpx.Response(409, json={"error": "conflict",
-                                                     "server": cur})
-                b = json.loads(request.content)
-                it = {**cur, "body": b["body"],
-                      "openMeta": b.get("openMeta", cur["openMeta"]),
-                      "version": cur["version"] + 1,
-                      "updatedAt": "2026-01-05T00:00:00.000Z"}
-                self.items[iid] = it
-                self.add_change("upsert", it)
-                return httpx.Response(200, json=it)
-        if p.startswith("/api/items/") and p.endswith("/publish") \
-                and request.method in ("POST", "DELETE"):
-            iid = p.split("/")[3]
-            if self.deny_publish:
-                return httpx.Response(403, json={"error": "insufficient scope"})
-            if iid not in self.items:
-                return httpx.Response(404, json={"error": "not found"})
-            if request.method == "DELETE":
-                for s in [s for s, pg in self.published.items()
-                          if pg["item"] == iid]:
-                    del self.published[s]
-                self._publish_state(iid, published=False, slug=None)
-                return httpx.Response(200, json={"ok": True})
-            b = json.loads(request.content)
-            slug, html = b["slug"], b["snapshotHtml"]
-            clash = self.published.get(slug)
-            if clash is not None and clash["item"] != iid:
-                return httpx.Response(409, json={"error": "slug taken"})
-            for s in [s for s, pg in self.published.items()
-                      if pg["item"] == iid and s != slug]:
-                del self.published[s]
-            self.published[slug] = {"item": iid, "html": html}
-            self.publish_calls.append({"item": iid, "slug": slug,
-                                       "html": html})
-            self._publish_state(iid, published=True, slug=slug)
-            return httpx.Response(200, json={"url": f"/p/{slug}/"})
-        if p == "/api/sync/changes":
-            cursor = int(request.url.params.get("cursor", "0"))
-            out = [c for c in self.changes if c["seq"] > cursor][:200]
-            nxt = out[-1]["seq"] if out else cursor
-            return httpx.Response(200, json={"changes": out, "nextCursor": nxt})
-        raise AssertionError(f"unhandled {request.method} {p}")
+    @property
+    def ops(self) -> int:
+        return self.gets + self.puts + self.shas
 
 
-def make_raw_client(srv: FakeServer, **kw) -> SyncClient:
-    """Голый SyncClient поверх мока (для 'второго устройства' в тестах).
-    password — 3-й позиционный (dataclass-порядок), чтобы не триггерить
-    секрет-фильтр редактора."""
-    return SyncClient("http://test", EMAIL, PW, pat=PAT,
-                      transport=httpx.MockTransport(srv.handle), **kw)
+def make_disk_client(disk: FakeDisk, device: str = "devA") -> DiskSyncClient:
+    return DiskSyncClient(MK, device, disk, sleep=lambda s: None)
 
 
-def make_session(srv: FakeServer, cache_path, scopes=("read", "write"),
-                 ttl: float = 5.0) -> Session:
-    cfg = Config("http://test", EMAIL, PW, cache_path=cache_path, ttl=ttl,
+def make_session(disk: FakeDisk, cache_path, scopes=("read", "write"),
+                 ttl: float = 5.0, device: str = "devA") -> Session:
+    cfg = Config(token="yadisk-test-token", account=ACCOUNT, password=PW,
+                 device=device, cache_path=cache_path, ttl=ttl,
                  scopes=scopes)
-    cfg.pat = PAT
-    client = make_raw_client(srv)
+    client = make_disk_client(disk, device=device)
     cache = LocalCache(cache_path)
     return Session(cfg, client=client, cache=cache, scopes=scopes)
 
 
-@pytest.fixture()
-def srv(tmp_path):
-    return FakeServer()
+def seed_disk(disk: FakeDisk, items: list[dict]) -> None:
+    """Записать набор {_id, kind, body(env b64), openMeta?, version?,
+    updatedAt?} на FakeDisk одним контейнером (dirty-пуш отдельным клиентом)."""
+    c = make_disk_client(disk, device="seed")
+    for spec in items:
+        c.items[spec["id"]] = LocalItem(
+            spec["id"], spec.get("kind", "note"), spec["body"],
+            spec.get("openMeta") or {}, spec.get("version", 1), 0,
+            spec.get("updatedAt", "2026-01-01T00:00:00.000Z"), dirty=True)
+    c.sync()
 
 
 @pytest.fixture()
-def session(srv, tmp_path):
-    s = make_session(srv, tmp_path / "cache.db")
+def disk(tmp_path):
+    return FakeDisk()
+
+
+@pytest.fixture()
+def session(disk, tmp_path):
+    s = make_session(disk, tmp_path / "cache.db")
     yield s
     s.cache.close()

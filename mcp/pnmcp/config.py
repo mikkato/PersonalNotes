@@ -1,26 +1,29 @@
-"""Конфигурация из окружения (PAT_MCP_DESIGN §4.2).
+"""Конфигурация из окружения (disk-sync-revision).
 
 env:
-  PN_URL        — адрес сервера (default https://jin.mytolm.ru)
-  PN_EMAIL      — email аккаунта (обязателен; из него MK-salt)
+  YADISK_TOKEN  — OAuth-токен Яндекс.Диска (обязателен)
+  YADISK_PATH   — путь контейнера (default app:PersonalNotes/PersonalNotes.pnote)
   PN_PASSWORD   — пароль (только для MK; обязателен)
-  PN_PAT        — Bearer-токен `pn_...` (обязателен, regex-валидация)
+  PN_ACCOUNT    — аккаунтный id для MK-соли (default "default"; СМ. client.py:
+                  mk_from_password(account, password) — Flutter-клиент обязан
+                  использовать ТОТ ЖЕ account)
+  PN_MCP_DEVICE — имя устройства в заголовке контейнера (default "pnmcp")
   PN_MCP_CACHE  — путь SQLite-кэша (default %LOCALAPPDATA%/pnmcp/cache.db / ~/.local/share/...)
   PN_MCP_TTL    — TTL инкрементального pull, сек (default 5.0)
-  PN_MCP_SCOPES — декларация намерений клиента, напр. "read,write" (default "read"; §5.4)
-  PN_TOKEN_FILE — остаётся для pn CLI; MCP его не трогает
+  PN_MCP_SCOPES — декларация намерений клиента, напр. "read,write" (default "read")
+
+HTTP-серверные поля (PN_URL / PN_PAT / PN_EMAIL / JWT token_file) удалены:
+сервер выведен из стека, синк идёт на Яндекс.Диск (pn-core pncore.disk).
 """
 from __future__ import annotations
 
-import json
 import os
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-DEFAULT_URL = "https://jin.mytolm.ru"
-PAT_RE = re.compile(r"^pn_[A-Za-z0-9_-]{43}$")
-VALID_SCOPES = ("read", "write", "publish")
+DEFAULT_YADISK_PATH = "app:PersonalNotes/PersonalNotes.pnote"
+DEFAULT_ACCOUNT = "default"
+VALID_SCOPES = ("read", "write")
 
 
 class ConfigError(Exception):
@@ -38,24 +41,21 @@ def default_cache_path() -> Path:
 
 @dataclass
 class Config:
-    url: str = DEFAULT_URL
-    email: str | None = None
-    password: str | None = None
-    token_file: Path | None = None
-    pat: str | None = None
+    token: str | None = None          # OAuth-токен Яндекс.Диска
+    path: str = DEFAULT_YADISK_PATH   # путь контейнера на Диске
+    account: str = DEFAULT_ACCOUNT    # MK-salt (паритет с Flutter-клиентом)
+    password: str | None = None       # только для MK, на транспорт не уходит
+    device: str = "pnmcp"             # header.device в контейнере
     cache_path: Path = field(default_factory=default_cache_path)
     ttl: float = 5.0
     scopes: tuple[str, ...] = ("read",)
 
     @staticmethod
     def from_env() -> "Config":
-        missing = [k for k in ("PN_EMAIL", "PN_PASSWORD", "PN_PAT")
+        missing = [k for k in ("YADISK_TOKEN", "PN_PASSWORD")
                    if not os.environ.get(k)]
         if missing:
             raise ConfigError(f"missing required env: {', '.join(missing)}")
-        pat = os.environ["PN_PAT"]
-        if not PAT_RE.match(pat):
-            raise ConfigError("PN_PAT must match ^pn_[A-Za-z0-9_-]{43}$")
         ttl_raw = os.environ.get("PN_MCP_TTL", "5.0")
         try:
             ttl = float(ttl_raw)
@@ -67,33 +67,13 @@ class Config:
         if bad:
             raise ConfigError(f"PN_MCP_SCOPES: unknown scope(s): {', '.join(bad)}")
         cache = os.environ.get("PN_MCP_CACHE")
-        tf = os.environ.get("PN_TOKEN_FILE")
         return Config(
-            url=os.environ.get("PN_URL", DEFAULT_URL),
-            email=os.environ["PN_EMAIL"],
+            token=os.environ["YADISK_TOKEN"],
+            path=os.environ.get("YADISK_PATH", DEFAULT_YADISK_PATH),
+            account=os.environ.get("PN_ACCOUNT", DEFAULT_ACCOUNT),
             password=os.environ["PN_PASSWORD"],
-            token_file=Path(tf) if tf else None,
-            pat=pat,
+            device=os.environ.get("PN_MCP_DEVICE", "pnmcp"),
             cache_path=Path(cache) if cache else default_cache_path(),
             ttl=ttl,
             scopes=scopes,
         )
-
-    def load_tokens(self) -> dict:
-        if self.token_file and self.token_file.exists():
-            try:
-                d = json.loads(self.token_file.read_text())
-                if not self.email:
-                    self.email = d.get("email")
-                return d
-            except Exception:  # noqa: BLE001
-                return {}
-        return {}
-
-    def save_tokens(self, access: str | None, refresh: str | None) -> None:
-        if not self.token_file:
-            return
-        self.token_file.parent.mkdir(parents=True, exist_ok=True)
-        self.token_file.write_text(json.dumps(
-            {"email": self.email, "access": access, "refresh": refresh}))
-        self.token_file.chmod(0o600)

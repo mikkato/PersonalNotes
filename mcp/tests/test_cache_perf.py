@@ -1,20 +1,18 @@
-"""Регресс-тесты PERF_RELIABILITY.md для MCP-кэша:
+"""Регресс-тесты PERF_RELIABILITY.md для MCP-кэша (disk-режим):
 A6 (одна транзакция на пачку upsert; SQL-side ORDER BY/LIMIT в list_notes),
-B5 (dirty-строки не пишутся в кэш; hard-delete tombstone из настоящего сервера).
+B5 (dirty-строки не пишутся в кэш; tombstone с чужого устройства чистит кэш).
 """
 import sqlite3
 
 import pytest
 from pncore.crypto import mk_from_password, seal_note
 
-from conftest import EMAIL, PW, make_raw_client, make_session
+from conftest import MK, make_session, seed_disk
 from pnmcp import tools
 from pnmcp.cache import LocalCache
 
 META = {"title": "t", "tags": [], "pinned": False, "folderId": None,
         "markdown": True, "deleted": False, "trashedAt": None}
-
-MK = mk_from_password(EMAIL, PW)
 
 
 def _env(iid, text, **mc):
@@ -133,20 +131,19 @@ def test_batch_commits_at_outermost_exit(tmp_path):
 
 # ---------- A6/rank9: SQL-side сортировка (семантика прежняя) ----------
 
-def _seed_many(srv, n):
-    for i in range(n):
-        iid = f"01SORT{i:020d}"[:26]
-        srv.seed(iid, "note", _env(iid, f"note {i:03d} body"))
-        srv.items[iid] = {**srv.items[iid],
-                          "updatedAt": f"2026-01-01T00:{i // 60:02d}:{i % 60:02d}.000Z"}
-        srv.add_change("upsert", srv.items[iid])
+def _seed_many(disk, n):
+    seed_disk(disk, [
+        {"id": f"01SORT{i:020d}"[:26],
+         "body": _env(f"01SORT{i:020d}"[:26], f"note {i:03d} body"),
+         "updatedAt": f"2026-01-01T00:{i // 60:02d}:{i % 60:02d}.000Z"}
+        for i in range(n)])
 
 
-def test_list_notes_sql_order_pagination(tmp_path, srv):
+def test_list_notes_sql_order_pagination(tmp_path, disk):
     """LIMIT/OFFSET в SQL: страница 2 не пересекает страницу 1; порядок
     updated DESC сохранён на всей выборке."""
-    _seed_many(srv, 30)
-    s = make_session(srv, tmp_path / "sort.db")
+    _seed_many(disk, 30)
+    s = make_session(disk, tmp_path / "sort.db")
     s.full_sync()
     p1 = s.cache.list_notes(limit=10, offset=0)
     p2 = s.cache.list_notes(limit=10, offset=10)
@@ -159,29 +156,31 @@ def test_list_notes_sql_order_pagination(tmp_path, srv):
     s.cache.close()
 
 
-def test_list_notes_pinned_first_sql(tmp_path, srv):
+def test_list_notes_pinned_first_sql(tmp_path, disk):
     """pinned из sealedMeta участвует в SQL-сортировке: закреплённая старуха —
     первой, несмотря на LIMIT=1."""
     a = "01PINOLD000000000000000A0"
     b = "01PINNEW000000000000000B0"
-    srv.seed(a, "note", _env(a, "pinned but old", pinned=True),
-             )
-    srv.items[a] = {**srv.items[a], "updatedAt": "2025-01-01T00:00:00.000Z"}
-    srv.add_change("upsert", srv.items[a])
-    srv.seed(b, "note", _env(b, "fresh unpinned"))
-    s = make_session(srv, tmp_path / "pin1.db")
+    seed_disk(disk, [
+        {"id": a, "body": _env(a, "pinned but old", pinned=True),
+         "updatedAt": "2025-01-01T00:00:00.000Z"},
+        {"id": b, "body": _env(b, "fresh unpinned")},
+    ])
+    s = make_session(disk, tmp_path / "pin1.db")
     s.full_sync()
     top = s.cache.list_notes(limit=1)
     assert [r["id"] for r in top] == [a]
     s.cache.close()
 
 
-def test_list_notes_tag_filter_in_sql(tmp_path, srv):
+def test_list_notes_tag_filter_in_sql(tmp_path, disk):
     a = "01TAGFILT0000000000000A0"
     b = "01TAGFILT0000000000000B0"
-    srv.seed(a, "note", _env(a, "with tag", tags=["важно"]))
-    srv.seed(b, "note", _env(b, "without tag"))
-    s = make_session(srv, tmp_path / "tagf.db")
+    seed_disk(disk, [
+        {"id": a, "body": _env(a, "with tag", tags=["важно"])},
+        {"id": b, "body": _env(b, "without tag")},
+    ])
+    s = make_session(disk, tmp_path / "tagf.db")
     s.full_sync()
     rows = s.cache.list_notes(tag="важно")
     assert [r["id"] for r in rows] == [a]
@@ -190,10 +189,10 @@ def test_list_notes_tag_filter_in_sql(tmp_path, srv):
 
 # ---------- B5-minor: dirty не попадает в кэш; tombstone чистит ----------
 
-def test_dirty_not_written_to_cache(tmp_path, srv):
-    """Кэш показывает только серверно-подтверждённое: dirty-заметка (создана
-    локально, но push ещё не аканут) в кэше отсутствует до ack."""
-    s = make_session(srv, tmp_path / "dirty.db")
+def test_dirty_not_written_to_cache(tmp_path, disk):
+    """Кэш показывает только подтверждённый записью plaintext: dirty-заметка
+    (создана локально, но push ещё не аканут) в кэше отсутствует до ack."""
+    s = make_session(disk, tmp_path / "dirty.db")
     iid = "01DIRTYTEST00000000000A0"
     s.client.new_note(iid, "офлайн секрет",
                       {**META, "title": "офлайн секрет"},
@@ -201,24 +200,22 @@ def test_dirty_not_written_to_cache(tmp_path, srv):
     assert s.client.items[iid].dirty
     s._apply_cache({})
     assert s.cache.get_note(iid) is None       # не-ack'нутый plaintext не светит
-    s.client.push()
+    s.push()
     assert not s.client.items[iid].dirty
-    s._apply_cache({})
+    s._apply_cache_from([iid])
     assert s.cache.get_note(iid)["text"] == "офлайн секрет"
     s.cache.close()
 
 
-def test_full_sync_multi_page(srv, tmp_path):
-    """Связка pncore.pull(все страницы) x MCP: 450 заметок за один full_sync —
-    все в кэше, cursor = tail, FTS ищет последнюю."""
-    for i in range(450):
-        iid = f"01MULTI{i:019d}"          # ровно 26 символов, без усечения
-        srv.seed(iid, "note", _env(iid, f"batch note {i}"))
-    s = make_session(srv, tmp_path / "multi.db")
-    n0 = srv.requests
+def test_full_sync_many_items(disk, tmp_path):
+    """Один контейнер на 450 заметок: full_sync кладёт все в кэш за одну
+    транзакцию, FTS ищет последнюю."""
+    seed_disk(disk, [
+        {"id": f"01MULTI{i:019d}", "body": _env(f"01MULTI{i:019d}",
+                                                f"batch note {i}")}
+        for i in range(450)])
+    s = make_session(disk, tmp_path / "multi.db")
     s.full_sync()
-    assert srv.requests > n0 + 1               # >1 GET /api/sync/changes
-    assert s.cache.cursor == srv.seq
     rows = s.cache.list_notes(limit=500)
     assert len(rows) == 450
     hits = s.cache.search("449", limit=5)

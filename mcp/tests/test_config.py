@@ -1,4 +1,5 @@
-"""Config.from_env: обязательные переменные, regex PAT, default-путь кэша (§4.2/§7.3)."""
+"""Config.from_env: обязательные переменные (YADISK_TOKEN/PN_PASSWORD),
+default-путь кэша, PN_ACCOUNT/PN_MCP_DEVICE, scopes read|write."""
 import os
 import subprocess
 import sys
@@ -6,14 +7,16 @@ from pathlib import Path
 
 import pytest
 
-from pnmcp.config import Config, ConfigError, default_cache_path, PAT_RE
+from pnmcp.config import (Config, ConfigError, DEFAULT_YADISK_PATH,
+                          default_cache_path)
 
-GOOD = "pn_" + "a1B2c3D4e5F6g7H8i9J0kL1m2N3o4P5q6R7s8T9u0Vw"  # 43 chars
+TOKEN = "y0_Aq...token"
 
 
 def _set_env(monkeypatch, **kw):
-    for k in ("PN_EMAIL", "PN_PASSWORD", "PN_PAT", "PN_MCP_CACHE",
-              "PN_MCP_TTL", "PN_MCP_SCOPES"):
+    for k in ("YADISK_TOKEN", "YADISK_PATH", "PN_PASSWORD", "PN_ACCOUNT",
+              "PN_MCP_DEVICE", "PN_MCP_CACHE", "PN_MCP_TTL", "PN_MCP_SCOPES",
+              "PN_URL", "PN_PAT", "PN_EMAIL"):
         monkeypatch.delenv(k, raising=False)
     for k, v in kw.items():
         monkeypatch.setenv(k, v)
@@ -21,37 +24,43 @@ def _set_env(monkeypatch, **kw):
 
 def test_missing_required(monkeypatch):
     _set_env(monkeypatch)
-    with pytest.raises(ConfigError, match="PN_EMAIL"):
+    with pytest.raises(ConfigError, match="YADISK_TOKEN"):
         Config.from_env()
-    _set_env(monkeypatch, PN_EMAIL="a@b.co")
+    _set_env(monkeypatch, YADISK_TOKEN=TOKEN)
     with pytest.raises(ConfigError, match="PN_PASSWORD"):
         Config.from_env()
-    _set_env(monkeypatch, PN_EMAIL="a@b.co", PN_PASSWORD="***")
-    with pytest.raises(ConfigError, match="PN_PAT"):
-        Config.from_env()
 
 
-def test_pat_regex(monkeypatch):
-    base = dict(PN_EMAIL="a@b.co", PN_PASSWORD="***", PN_PAT="pn_short")
-    _set_env(monkeypatch, **base)
-    with pytest.raises(ConfigError):
-        Config.from_env()
-    assert len(GOOD) == 46 and PAT_RE.match(GOOD)
-    _set_env(monkeypatch, **{**base, "PN_PAT": GOOD})
+def test_token_and_path(monkeypatch):
+    _set_env(monkeypatch, YADISK_TOKEN=TOKEN, PN_PASSWORD="***")
     cfg = Config.from_env()
-    assert cfg.pat == GOOD
+    assert cfg.token == TOKEN
+    assert cfg.path == DEFAULT_YADISK_PATH == "app:PersonalNotes/PersonalNotes.pnote"
+    _set_env(monkeypatch, YADISK_TOKEN=TOKEN, PN_PASSWORD="***",
+             YADISK_PATH="app:Other/x.pnote")
+    assert Config.from_env().path == "app:Other/x.pnote"
+
+
+def test_account_and_device_defaults(monkeypatch):
+    _set_env(monkeypatch, YADISK_TOKEN=TOKEN, PN_PASSWORD="***")
+    cfg = Config.from_env()
+    assert cfg.account == "default"          # MK-salt по умолчанию
+    assert cfg.device == "pnmcp"
+    _set_env(monkeypatch, YADISK_TOKEN=TOKEN, PN_PASSWORD="***",
+             PN_ACCOUNT="mcp@example.com", PN_MCP_DEVICE="laptop")
+    cfg = Config.from_env()
+    assert cfg.account == "mcp@example.com"
+    assert cfg.device == "laptop"
 
 
 def test_defaults_and_overrides(monkeypatch):
-    _set_env(monkeypatch, PN_EMAIL="a@b.co", PN_PASSWORD="***", PN_PAT=GOOD)
-    monkeypatch.delenv("PN_URL", raising=False)
+    _set_env(monkeypatch, YADISK_TOKEN=TOKEN, PN_PASSWORD="***")
     monkeypatch.delenv("PN_MCP_CACHE", raising=False)
     cfg = Config.from_env()
-    assert cfg.url == "https://jin.mytolm.ru"
     assert cfg.ttl == 5.0
     assert cfg.scopes == ("read",)
     assert cfg.cache_path == default_cache_path()
-    _set_env(monkeypatch, PN_EMAIL="a@b.co", PN_PASSWORD="***", PN_PAT=GOOD,
+    _set_env(monkeypatch, YADISK_TOKEN=TOKEN, PN_PASSWORD="***",
              PN_MCP_TTL="12.5", PN_MCP_SCOPES="read,write",
              PN_MCP_CACHE="X:/tmp/x.db")
     cfg = Config.from_env()
@@ -60,8 +69,16 @@ def test_defaults_and_overrides(monkeypatch):
     assert cfg.cache_path == Path("X:/tmp/x.db")
 
 
+def test_publish_scope_rejected(monkeypatch):
+    """Publish-фича удалена: scope 'publish' больше не валиден."""
+    _set_env(monkeypatch, YADISK_TOKEN=TOKEN, PN_PASSWORD="***",
+             PN_MCP_SCOPES="read,publish")
+    with pytest.raises(ConfigError, match="publish"):
+        Config.from_env()
+
+
 def test_bad_ttl_and_scope(monkeypatch):
-    base = dict(PN_EMAIL="a@b.co", PN_PASSWORD="***", PN_PAT=GOOD)
+    base = dict(YADISK_TOKEN=TOKEN, PN_PASSWORD="***")
     _set_env(monkeypatch, **base, PN_MCP_TTL="abc")
     with pytest.raises(ConfigError):
         Config.from_env()
@@ -79,10 +96,10 @@ def test_default_cache_path_shape():
 
 
 def test_main_exit_code_2_on_config_error():
-    """NIT-2 (§4.3): при отсутствии env pnmcp.server:main выходит с кодом 2."""
+    """§4.3: при отсутствии env pnmcp.server:main выходит с кодом 2."""
     env = {k: v for k, v in os.environ.items()
-           if k not in ("PN_EMAIL", "PN_PASSWORD", "PN_PAT")}
+           if k not in ("YADISK_TOKEN", "PN_PASSWORD")}
     r = subprocess.run([sys.executable, "-m", "pnmcp.server"], env=env,
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 2
-    assert "PN_EMAIL" in (r.stderr + r.stdout)
+    assert "YADISK_TOKEN" in (r.stderr + r.stdout)
