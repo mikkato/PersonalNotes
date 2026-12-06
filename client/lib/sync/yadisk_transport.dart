@@ -57,7 +57,7 @@ class YandexDiskTransport implements core.DiskTransport {
       : _client = client ?? HttpClient();
 
   Uri _api(String method, [Map<String, String> query = const {}]) =>
-      Uri.parse('$yandexApiBase$method').replace(queryParameters: {
+      Uri.parse('$yandexApiBase/$method').replace(queryParameters: {
         'path': path,
         ...query,
       });
