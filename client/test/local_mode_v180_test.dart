@@ -96,14 +96,15 @@ void main() {
     expect(o.status.phase, isNot('local'));
   });
 
-  testWidgets('логин: базовый режим — чекбокса локального режима больше нет '
-      '(disk revision)', (tester) async {
+  testWidgets('логин: первая настройка — пароль + аккаунт + токен диска + '
+      'чекбокс «Хранить локально» (S8, disk revision)', (tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(ProviderScope(
         overrides: [databaseProvider.overrideWithValue(db)],
         child: const MaterialApp(home: LoginScreen())));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('login-local-only')), findsNothing);
+    // S8: локальный режим выбирается прямо при первой настройке
+    expect(find.byKey(const Key('login-local-only')), findsOneWidget);
     // базовый путь настройки — пароль + аккаунт + токен диска
     expect(find.byKey(const Key('login-account')), findsOneWidget);
     expect(find.byKey(const Key('login-token')), findsOneWidget);
