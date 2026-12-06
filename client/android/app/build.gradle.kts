@@ -64,6 +64,14 @@ android {
             signingConfig = if (keystorePropsFile.exists()) releaseSigning else signingConfigs.getByName("debug")
         }
     }
+
+    // x86_64 вырезается и на упаковке: AAR-плагины (sqlite3, datastore)
+    // тащат чужие .so в обход abiFilters при мерже.
+    packaging {
+        jniLibs {
+            excludes += setOf("lib/x86_64/*", "lib/x86/*")
+        }
+    }
 }
 
 dependencies {
