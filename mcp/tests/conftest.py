@@ -14,7 +14,7 @@ import pytest
 from pncore.crypto import (KEY_LEN, NONCE_LEN, VERSION_BYTE, _rand, _x_encrypt,
                            mk_from_password)
 from pncore.disk import DiskSyncClient
-from pncore.sync import LocalItem
+from pncore.disk import LocalItem
 
 from pnmcp.cache import LocalCache
 from pnmcp.client import Session

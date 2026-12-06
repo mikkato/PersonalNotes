@@ -114,19 +114,27 @@ class _SyncStatusBarState extends ConsumerState<SyncStatusBar>
     };
     final tip = switch (disk) {
       _Disk.green => sync.lastSyncAt == null
-          ? 'диск'
-          : 'диск: синк в ${_hhmm(sync.lastSyncAt!)}',
-      _Disk.red => 'диск: ошибка синхронизации',
+          ? 'Яндекс.Диск'
+          : 'Яндекс.Диск: синхронизация в ${_hhmm(sync.lastSyncAt!)}',
+      _Disk.red => sync.error == 'unauthorized'
+          ? 'Яндекс.Диск: токен недействителен — обновите в настройках'
+          : 'Яндекс.Диск: ошибка синхронизации',
       _Disk.gray => _lastWasNone ? 'нет сети' : 'ещё не синхронизировано',
     };
     final phase = switch (sync.phase) {
       'syncing' => 'синхронизация…',
       'offline' => 'офлайн',
       'local' => 'локальный режим — без диска',
-      'error' => 'ошибка синхронизации',
-      _ => sync.dirtyCount > 0
-          ? 'ждёт отправки: ${sync.dirtyCount}'
-          : 'синхронизировано',
+      'error' => sync.error == 'unauthorized'
+          ? 'проверьте токен Яндекс.Диска'
+          : 'ошибка синхронизации',
+      _ => sync.error == 'lost_update'
+          ? 'Диск изменился — повторим'
+          : sync.error == 'disk_not_configured'
+              ? 'диск не настроен'
+              : sync.dirtyCount > 0
+                  ? 'ждёт отправки: ${sync.dirtyCount}'
+                  : 'синхронизировано',
     };
     return Material(
       key: const Key('sync-status-bar'),

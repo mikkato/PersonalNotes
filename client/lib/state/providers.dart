@@ -55,9 +55,13 @@ final orchestratorProvider = Provider<SyncOrchestrator>((ref) {
     diskPath: () async =>
         await Dao(ref.read(databaseProvider)).metaGet('disk_file') ??
         kDiskFileDefault,
-    // 401/403 от Диска — OAuth пережить не могём: лок (гейт попросит
-    // разблокировку, настройки — новый токен).
-    onTokenExpired: () async => ref.read(lockedProvider.notifier).state = true,
+    // 401/403 от Диска — OAuth пережить не могём. НЕ локам сессию:
+    // истёкший токен Диска не компрометирует локальный хранилище, а лок
+    // выкидывал юзера на UnlockScreen и гонял его по кругу (unlock →
+    // syncNow → 401 → лок), не давая добраться до настроек токена.
+    // Баннер «обновить токен» в списке заметок — entry point смены токена.
+    onTokenExpired: () async =>
+        AppLog.i('sync', 'сессия цела; требуем новый OAuth-токен диска'),
     // v1.8.0 «Хранить локально»: sync полностью выключён в локальном режиме.
     localOnly: () async =>
         await Dao(ref.read(databaseProvider)).metaGet('local_only') == '1',

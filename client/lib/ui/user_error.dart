@@ -17,9 +17,13 @@ import '../crypto/biometric_unlock.dart';
 import '../sync/yadisk_transport.dart';
 
 const String kNetworkError = 'Диск недоступен, проверьте сеть';
-const String kAuthError = 'Неверный аккаунт или пароль';
+const String kAuthError = 'Неверное имя хранилища или мастер-пароль';
 const String kRateLimited = 'Слишком много попыток, подождите';
 const String kSessionExpired = 'Токен Яндекс.Диска недействителен — обновите его в настройках';
+const String kDiskNotConfigured = 'Диск не настроен — задайте OAuth-токен в Настройки → Яндекс.Диск';
+const String kForeignContainer = 'Контейнер на Диске зашифрован другим ключом или повреждён — локальные заметки в безопасности';
+const String kLostUpdate =
+    'Контейнер на Диске изменился параллельно — синхронизация повторится';
 const String kGenericError = 'Не получилось, попробуйте ещё раз';
 const String kBiometricFailed = 'Не вышло, используйте пароль';
 
@@ -46,13 +50,15 @@ String userError(Object e) {
         return kGenericError;
     }
   }
-  if (e is core.HttpError) return _byStatus(e.statusCode);
   if (e is SocketException) return kNetworkError;
   if (e is TimeoutException) return kNetworkError;
   // orchestrator stores stringified errors ('unauthorized', '500', '$e')
   if (e is String) {
     if (e == 'unauthorized') return kSessionExpired;
     if (e == 'offline') return kNetworkError;
+    if (e == 'disk_not_configured') return kDiskNotConfigured;
+    if (e == 'foreign_container') return kForeignContainer;
+    if (e == 'lost_update') return kLostUpdate;
     final code = int.tryParse(e);
     if (code != null) return _byStatus(code);
   }

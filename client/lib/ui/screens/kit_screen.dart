@@ -106,8 +106,9 @@ class _KitScreenState extends State<KitScreen> {
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
         if (!await _gatePop()) return;
-        // exiting with the gate ticked == «Продолжить»: kit_fp must reach the
-        // server (D3), otherwise the badge/recovery stays «kit missing».
+        // exiting with the gate ticked == «Продолжить»: kit_fp подтверждается
+        // через onConfirmed (локальный флаг pn.kit_created), иначе напоминание
+        // о незащищённом хранилище останется.
         final kit = _kit;
         if (kit != null && _saved) widget.onConfirmed(kit);
         if (!context.mounted) return;

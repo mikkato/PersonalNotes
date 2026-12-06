@@ -12,7 +12,7 @@ import pytest
 from pncore.crypto import mk_from_password
 from pncore.disk import (ContainerError, DiskSyncClient, build_container,
                          parse_container)
-from pncore.sync import now_iso
+from pncore.disk import now_iso
 
 MK = mk_from_password("u@test.dev", "password-1234")
 

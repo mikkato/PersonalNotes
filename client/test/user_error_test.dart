@@ -17,7 +17,7 @@ void main() {
           ? null
           : Response(requestOptions: RequestOptions(path: '/x'), statusCode: status));
 
-  test('Dio transport failures -> «Сервер недоступен, проверьте сеть»', () {
+  test('Dio transport failures -> «Диск недоступен, проверьте сеть»', () {
     expect(userError(dioError(DioExceptionType.connectionError)),
         kNetworkError);
     expect(userError(dioError(DioExceptionType.connectionTimeout)),
@@ -42,9 +42,6 @@ void main() {
         kRateLimited);
     expect(userError(dioError(DioExceptionType.badResponse, status: 500)),
         kGenericError);
-    expect(userError(core.HttpError(401, null)), kAuthError);
-    expect(userError(core.HttpError(429, null)), kRateLimited);
-    expect(userError(core.HttpError(503, 'oops')), kGenericError);
   });
 
   test('orchestrator stringified errors are mapped too', () {
@@ -62,7 +59,7 @@ void main() {
       () {
     for (final e in <Object>[
       dioError(DioExceptionType.badResponse, status: 500),
-      core.HttpError(500, 'stacktrace-ish'),
+      core.TransportError('stacktrace-ish'),
       StateError('DioException'),
     ]) {
       final m = userError(e);

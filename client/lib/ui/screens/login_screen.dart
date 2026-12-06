@@ -37,6 +37,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   bool _busy = false;
   String? _error;
   bool _showToken = false;
+
+  /// S8 (ревизия): «Хранить локально» прямо на первом запуске — без этого
+  /// тумблера юзер без токена Диска не мог создать хранилище ВООБЩЕ (токен
+  /// был обязателен в валидации, а настройка режима живёт в Настройках,
+  /// куда без аккаунта не попасть).
+  bool _localOnly = false;
+
   // есть ли уже локальные данные, но account потерян (например legacy-база
   // из серверной версии): тогда создаваемое хранилище перезапишет ключ —
   // предлагаем сначала разблокировку
@@ -65,10 +72,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   String get _accountName =>
       _account.text.trim().isEmpty ? 'default' : _account.text.trim();
 
-  /// Валидация формы: account всегда валиден (default), OAuth-токен обязан
-  /// быть — без него контейнер на Диске недоступен.
+  /// Валидация формы: account всегда валиден (default). OAuth-токен обязан
+  /// быть — кроме режима «Хранить локально» (заметки не покидают устройство).
   String? _validate() {
-    if (_token.text.trim().isEmpty) {
+    if (!_localOnly && _token.text.trim().isEmpty) {
       return 'Вставьте OAuth-токен Яндекс.Диска';
     }
     return null;
@@ -99,7 +106,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             err1 = p.length < 12 ? 'Минимум 12 символов' : null;
             err2 = p.length >= 12 && p != pw2.text
                 ? 'Пароли не совпадают'
-                : (pw2.text.isEmpty ? 'Введите пароль ещё раз' : null);
+                : (pw2.text.isEmpty ? 'Введите мастер-пароль ещё раз' : null);
           });
           if (p.length < 12 || p != pw2.text) return;
           result = p;
@@ -123,10 +130,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           // рой C1: с клавиатурой на маленьких экранах контент без
           // прокрутки переполнялся — скроллируемый диалог
           scrollable: true,
-          title: const Text('Новый пароль'),
+          title: const Text('Новый мастер-пароль'),
           content: Column(mainAxisSize: MainAxisSize.min, children: [
-            const Text('Пароль шифрует заметки в контейнере на Яндекс.Диске. '
-                'Восстановить его невозможно.'),
+            const Text('Мастер-пароль шифрует заметки в контейнере на '
+                'Яндекс.Диске. Восстановить его невозможно.'),
             const SizedBox(height: 12),
             TextField(
               key: const Key('login-vault-pw1'),
@@ -136,7 +143,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               keyboardType: TextInputType.visiblePassword,
               textInputAction: TextInputAction.next,
               autofillHints: const [AutofillHints.newPassword],
-              decoration: field('Новый пароль (мин. 12 символов)', err1, show1,
+              decoration: field('Мастер-пароль (мин. 12 символов)', err1, show1,
                   () => setLocal(() => show1 = !show1)),
             ),
             const SizedBox(height: 12),
@@ -188,11 +195,18 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       if (!mounted) return;
       await dao.metaSet('pn_account', account);
       await dao.metaSet('device_name', ref.read(settingsProvider).deviceName);
-      await dao.metaSet('disk_file', kDiskFileDefault);
-      await ref.read(mkSessionProvider).saveDiskToken(_token.text.trim());
+      if (_localOnly) {
+        // S8: локальный режим — синк полностью выключен, токен не обязателен
+        await dao.metaSet('local_only', '1');
+        await dao.metaSet('disk_file', kDiskFileDefault);
+      } else {
+        await dao.metaDelete('local_only');
+        await dao.metaSet('disk_file', kDiskFileDefault);
+        await ref.read(mkSessionProvider).saveDiskToken(_token.text.trim());
+      }
       await ref.read(mkSessionProvider).setMk(mk);
       // рой M2: свежий MK обязан обновить биометрическую копию — иначе
-      // biometric_unlock вернёт ключ прежней учётки
+      // biometric_unlock вернёт ключ прежнего хранилища
       if (await dao.metaGet('biometric_unlock') == '1') {
         await ref.read(mkSessionProvider).storeBiometricMk(mk);
       }
@@ -227,7 +241,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       final dao = ref.read(daoProvider);
       await dao.metaSet('pn_account', _accountName);
       await dao.metaSet('disk_file', kDiskFileDefault);
-      await ref.read(mkSessionProvider).saveDiskToken(_token.text.trim());
+      if (_localOnly) {
+        await dao.metaSet('local_only', '1');
+      } else {
+        await ref.read(mkSessionProvider).saveDiskToken(_token.text.trim());
+      }
       ref.read(accountProvider.notifier).state = _accountName;
       if (!mounted) return;
       await Navigator.of(context).pushReplacement(
@@ -265,9 +283,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   key: const Key('login-account'),
                   controller: _account,
                   decoration: const InputDecoration(
-                      labelText: 'Аккаунт',
-                      helperText:
-                          'стабильное имя; один и тот же на всех устройствах'),
+                      labelText: 'Имя хранилища (аккаунт)',
+                      helperText: 'участвует в шифровании — укажите одно и '
+                          'то же имя на всех устройствах'),
                   textInputAction: TextInputAction.next,
                 ),
                 const SizedBox(height: 12),
@@ -292,6 +310,21 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   ),
                   onSubmitted: (_) =>
                       _hasLocalData ? _toUnlock() : _createVaultDialog(),
+                ),
+                // S8: локальный режим — выбор прямо при первой настройке
+                CheckboxListTile(
+                  key: const Key('login-local-only'),
+                  value: _localOnly,
+                  onChanged: (v) => setState(() => _localOnly = v ?? false),
+                  controlAffinity: ListTileControlAffinity.leading,
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text('Хранить локально',
+                      style: TextStyle(fontSize: 14)),
+                  subtitle: const Text(
+                      'без Яндекс.Диска: заметки не покидают устройство; '
+                      'синк включится позже в Настройках',
+                      style: TextStyle(fontSize: 12)),
                 ),
                 if (_error != null)
                   Padding(
@@ -322,7 +355,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             height: 18,
                             width: 18,
                             child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Text('Создать пароль'),
+                        : const Text('Создать мастер-пароль'),
                   ),
                         ],
                       ),

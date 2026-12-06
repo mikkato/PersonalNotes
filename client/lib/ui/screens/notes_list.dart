@@ -12,6 +12,8 @@ import '../../state/providers.dart';
 import '../../strings.dart';
 import '../../sync/orchestrator.dart';
 import '../../util/note_format.dart';
+import '../user_error.dart';
+import '../widgets/disk_settings.dart';
 import '../widgets/rekey.dart';
 import '../widgets/tag_chips.dart';
 
@@ -124,6 +126,67 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
         ref.watch(syncStatusProvider).valueOrNull ?? const SyncStatus();
     final offlineBanner = sync.phase == 'offline'
         ? OfflineBadge(key: const Key('offline-badge'), dirty: sync.dirtyCount)
+        : null;
+
+    // S5 (ревизия): 401/403 Диска или отсутствующий токен — прямо в списке
+    // даём entry point «Настроить токен», не гоняя юзера через Настройки.
+    final cs = Theme.of(context).colorScheme;
+    final needsToken =
+        sync.error == 'unauthorized' || sync.error == 'disk_not_configured';
+    final diskBanner = needsToken || sync.error == 'foreign_container'
+        ? Material(
+            key: const Key('disk-banner'),
+            color: cs.errorContainer,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Row(
+                children: [
+                  Icon(Icons.cloud_off, size: 18, color: cs.onErrorContainer),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      userError(sync.error!),
+                      style: TextStyle(
+                          fontSize: 13, color: cs.onErrorContainer),
+                    ),
+                  ),
+                  if (needsToken)
+                    TextButton(
+                      key: const Key('disk-banner-fix'),
+                      onPressed: () => showDiskSettingsDialog(context, ref),
+                      child: const Text('Настроить токен'),
+                    ),
+                ],
+              ),
+            ),
+          )
+        : null;
+
+    // S4 (ревизия): resurrection-конфликт (правка поверх чужого удаления)
+    // ядром разрешён в пользу правки, но юзер обязан это увидеть.
+    final conflictBanner = sync.conflictedCount > 0 && !needsToken
+        ? Material(
+            key: const Key('conflict-banner'),
+            color: cs.tertiaryContainer,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Row(
+                children: [
+                  Icon(Icons.merge_type,
+                      size: 18, color: cs.onTertiaryContainer),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Разрешено конфликтов слияния: ${sync.conflictedCount} — '
+                      'ваши правки сохранены, проверьте эти заметки',
+                      style: TextStyle(
+                          fontSize: 13, color: cs.onTertiaryContainer),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          )
         : null;
 
     // MAJOR (UX-4): empty state — first-run vs filtered-no-results variants
@@ -245,6 +308,8 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
           // (исчезает сама, когда нечитаемых строк не остаётся)
           const UndecryptableBanner(),
           if (offlineBanner != null) offlineBanner,
+          if (diskBanner != null) diskBanner,
+          if (conflictBanner != null) conflictBanner,
           Expanded(
             child: loading
                 ? const Center(child: CircularProgressIndicator())

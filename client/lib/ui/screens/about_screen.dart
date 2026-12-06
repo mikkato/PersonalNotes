@@ -276,7 +276,7 @@ class _AboutScreenState extends State<AboutScreen> {
             _row('Android', '${info['android']} (API ${info['sdk']})'),
             _row('Память (ОЗУ)',
                 '${gb(info['ramAvail'])} свободно из ${gb(info['ramTotal'])}'),
-            _row('Диск',
+            _row('Накопитель',
                 '${gb(info['diskFree'])} свободно из ${gb(info['diskTotal'])}'),
             if ((info['battery'] as num? ?? -1) >= 0)
               _row('Батарея', '${info['battery']}%'),

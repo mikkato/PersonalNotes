@@ -436,8 +436,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     _onChanged('');
     final m = ScaffoldMessenger.of(context);
     m.clearSnackBars();
-    m.showSnackBar(
-        const SnackBar(content: Text('Применено — откат через «История»')));
+    m.showSnackBar(const SnackBar(
+        content: Text('Применено — при необходимости отредактируйте вручную')));
     Timer(const Duration(milliseconds: 2100), () {
       try {
         m.hideCurrentSnackBar();

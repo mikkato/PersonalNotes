@@ -4,7 +4,7 @@ import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 
 from pncore.crypto import mk_from_password, seal_note
-from pncore.sync import ulid
+from pncore.disk import ulid
 
 from conftest import ACCOUNT, PW, MK, seal_tagfolder, seed_disk
 from pnmcp import tools

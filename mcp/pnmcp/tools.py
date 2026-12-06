@@ -16,7 +16,7 @@ from typing import Any
 
 from mcp.server.fastmcp.exceptions import ToolError
 
-from pncore.sync import ulid, now_iso
+from pncore.disk import ulid, now_iso
 from .client import (LostUpdateError, NetworkError, ScopeError, Session,
                      VaultError)
 

@@ -23,14 +23,119 @@ import 'package:crypto/crypto.dart' as c;
 
 import 'crypto.dart';
 import 'merge.dart';
-import 'sync.dart';
 import 'ulid.dart';
 
 final Uint8List containerAad = Uint8List.fromList(utf8.encode('pnvault/v1'));
 final Uint8List magic = Uint8List.fromList(utf8.encode('PNV1'));
 const int schema = 1;
 const int tombstoneTtlDays = 90;
-const int maxFileRetries = 2; // mirror of maxPushRetries (file-level gacha)
+const int maxFileRetries = 2; // file-level gacha (the old maxPushRetries)
+
+/// Транспортная ошибка (connection refused / timeout / обрыв сокета), НЕ
+/// HTTP-статус-ответ — зеркало `_is_network_error` в py-порте (httpx.
+/// TransportError/OSError). DiskTransport бросает ИМЕННО её при сетевом
+/// сбое; sync() трактует её как {'network_error': true} (py: _is_network_error).
+class TransportError implements Exception {
+  final Object? cause;
+  TransportError([this.cause]);
+  @override
+  String toString() => 'TransportError: $cause';
+}
+
+/// Local item row — py canon is the LocalItem dataclass in disk.py.
+class LocalItem {
+  String id;
+  String kind;
+  String body; // envelope b64
+  Map openMeta;
+  int version; // local shadow version
+  int syncedVersion; // мёртвое поле wire-совместимости (сервера нет)
+  String updatedAt;
+  bool dirty;
+
+  LocalItem(this.id, this.kind, this.body, this.openMeta, this.version,
+      this.syncedVersion, this.updatedAt,
+      [this.dirty = false]);
+
+  LocalItem.clone(LocalItem o)
+      : id = o.id,
+        kind = o.kind,
+        body = o.body,
+        openMeta = o.openMeta,
+        version = o.version,
+        syncedVersion = o.syncedVersion,
+        updatedAt = o.updatedAt,
+        dirty = o.dirty;
+}
+
+/// Structural (JSON) equality — mirrors Python `==` on parsed values, since
+/// Dart Map/List `==` is reference equality.
+bool _jsonEq(Object? a, Object? b) {
+  if (a is Map && b is Map) {
+    if (a.length != b.length) return false;
+    for (final k in a.keys) {
+      if (!b.containsKey(k) || !_jsonEq(a[k], b[k])) return false;
+    }
+    return true;
+  }
+  if (a is List && b is List) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!_jsonEq(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (a is Map || b is Map || a is List || b is List) return false;
+  return a == b;
+}
+
+/// B3.1 (PERF_RELIABILITY): поключевой LWW-мердж openMeta — 1:1 порт
+/// merge_open_meta из disk.py. Отсутствие ключа на сервере НЕ считается
+/// удалением; fullRemote=true (контейнер шлёт ПОЛНЫЙ item) — отсутствие
+/// ключа, бывшего в base, есть серверное удаление (нетронутое локально —
+/// удаляется; изменённое локально — лока wins). Tie -> server (как merge._lww).
+/// Сравнение значений — структурное (_jsonEq), как Python `==` в pncore.
+Map mergeOpenMeta(Map? base, Map? local, Map? server, String? localTs,
+    String? serverTs,
+    {bool fullRemote = false}) {
+  final out = Map.of(base ?? const {});
+  final b = base ?? const {}, l = local ?? const {}, s = server ?? const {};
+  final keys = <Object>{...l.keys, ...s.keys};
+  if (fullRemote) keys.addAll(b.keys.cast<Object>());
+  for (final k in keys) {
+    final lv = l[k], sv = s[k];
+    if (!l.containsKey(k) && !s.containsKey(k)) {
+      // full_remote: нет ни локально, ни на сервере (полный снимок) ->
+      // удаление с обеих сторон, не переживает base.
+      out.remove(k);
+    } else if (!l.containsKey(k)) {
+      // локально ключа нет: если сервер его не менял (== base) — это
+      // локальное удаление, оно переживает; иначе сервер правит.
+      if (b.containsKey(k) && _jsonEq(b[k], sv)) {
+        out.remove(k);
+      } else {
+        out[k] = sv;
+      }
+    } else if (!s.containsKey(k)) {
+      if (fullRemote && b.containsKey(k)) {
+        // сервер (полный снимок) удалил ключ: нетронутое локально
+        // удаление переживает; локальная правка поверх — лока wins.
+        if (_jsonEq(lv, b[k])) {
+          out.remove(k);
+        } else {
+          out[k] = lv;
+        }
+      } else {
+        out[k] = lv; // сервер не прислал ключ = no-change, локальный живёт
+      }
+    } else if (_jsonEq(lv, sv)) {
+      out[k] = lv;
+    } else {
+      out[k] = (localTs ?? '').compareTo(serverTs ?? '') > 0 ? lv : sv;
+    }
+  }
+  return out;
+}
 
 class ContainerError implements Exception {
   /// Container malformed / AEAD failed / unknown schema.
@@ -42,7 +147,7 @@ class ContainerError implements Exception {
 
 /// Opaque blob transport (mirror of the py duck-typed transport): get() ->
 /// bytes|null; put(data); sha() -> current remote sha256 (cheap meta check;
-/// may re-download). Async in Dart, like Transport in sync.dart.
+/// may re-download). Async in Dart (like everything else here).
 abstract class DiskTransport {
   Future<Uint8List?> get();
   Future<void> put(Uint8List data);
@@ -120,11 +225,17 @@ Map<String, dynamic> parseContainer(Uint8List data, Uint8List mk) {
   try {
     final doc = jsonDecode(utf8.decode(pt)) as Map<String, dynamic>;
     final header = doc['header'] as Map;
+    // py: int(header["schema"]) — принимает int, numeric-строку и целый
+    // double (int(1.0)==1); всё остальное -> ContainerError (fail-safe).
     final schNum = header['schema'];
-    final sch = schNum is int
-        ? schNum
-        : int.tryParse('$schNum') ??
-            (throw ContainerError('unsupported schema $schNum'));
+    int? sch;
+    if (schNum is int) {
+      sch = schNum;
+    } else if (schNum is double && schNum == schNum.roundToDouble()) {
+      sch = schNum.round();
+    } else {
+      sch = int.tryParse('$schNum');
+    }
     if (sch != schema) {
       // fail-safe: никогда не пишем в незнакомый контейнер
       throw ContainerError('unsupported schema $schNum');
@@ -146,17 +257,20 @@ bool _bytesEq(List<int> a, List<int> b) {
 }
 
 /// deletedAt is "...T..Z"; ttlExpiry = deletedAt + ttl (second precision).
-/// Malformed deletedAt falls back to now + ttl (py: except -> time.time()+ttl).
+/// Malformed deletedAt falls back to now + ttl — exactly like py's
+/// `strptime(deleted_at[:19], "%Y-%m-%dT%H:%M:%S")` except-branch: the py
+/// format is STRICT (literal 'T' separator, zero-padded parts), so a
+/// space-separated or short string falls back there too.
+final RegExp _ttlStrictRe =
+    RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$');
 String _ttlIso(String deletedAt, int ttlDays) {
   int? exp;
-  // py: strptime(deleted_at[:19]) + calendar.timegm -> UTC seconds; a string
-  // shorter than 19 chars can't match the format in py either -> fallback.
-  DateTime? dt;
-  if (deletedAt.length >= 19) {
-    dt = DateTime.tryParse('${deletedAt.substring(0, 19).replaceAll(' ', 'T')}Z');
-  }
-  if (dt != null) {
-    exp = dt.toUtc().millisecondsSinceEpoch ~/ 1000 + ttlDays * 86400;
+  final head = deletedAt.length >= 19
+      ? deletedAt.substring(0, 19)
+      : null; // py: strptime of a <19-char string always fails -> fallback
+  if (head != null && _ttlStrictRe.hasMatch(head)) {
+    exp = DateTime.parse('${head}Z').toUtc().millisecondsSinceEpoch ~/ 1000 +
+        ttlDays * 86400;
   } else {
     exp = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000 +
         ttlDays * 86400;
@@ -176,15 +290,20 @@ class DiskSyncClient {
 
   final Map<String, LocalItem> items = {};
 
-  /// Ghost = (envelope, openMeta, version); `_ghost_updated` lives in a
-  /// side map, exactly like py (the storage-side Ghost in sync.dart folds
-  /// it into the row — disk.py keeps them separate, we mirror disk.py).
+  /// Ghost = (envelope, openMeta, version); `_ghostUpdated` lives in a
+  /// side map, exactly like py (disk.py keeps the two separate).
   final Map<String, (String, Map, int)> ghosts = {};
   final Map<String, Map> tombstones = {};
   final Map<String, String> _ghostUpdated = {};
   final Map<String, (String, Map, String)> _decCache = {};
   String? remoteBaseHash;
   String? remoteSnapshotId;
+
+  /// Контейнер скачан, но не читается текущим MK (чужой ключ/повреждение).
+  /// Пока true — push запрещён: remoteBaseHash мог и не установиться
+  /// (свежее устройство), и «read-before-write» guard не сработал бы —
+  /// PUT вслепую уничтожил бы чужую запись.
+  bool remoteUnreadable = false;
   int counter = 0;
   bool metaDirty = false; // tombstone-изменения без dirty-items
   Map<String, dynamic>? pendingPut; // {snapshotId, sha, itemIds}
@@ -200,7 +319,7 @@ class DiskSyncClient {
 
   static void _noopSleep(double s) {}
 
-  // ---- local model (parity with SyncClient) ----
+  // ---- local model ----
   LocalItem newNote(String itemId, String text, Map meta, [Map? openMeta]) {
     final now = nowIso();
     final body = sealNote(itemId, mk, text, meta);
@@ -396,9 +515,11 @@ class DiskSyncClient {
   /// блокировать цикл — фиксируем ошибку, push сам упрётся в sha-рассогласование
   /// и честно вернёт lost_update.
   Future<Map<String, dynamic>> _safePull() async {
+    remoteUnreadable = false;
     try {
       return await snapshotPull();
     } on ContainerError catch (e) {
+      remoteUnreadable = true;
       return {
         'applied': <String>[],
         'merged': <String>[],
@@ -468,10 +589,22 @@ class DiskSyncClient {
       'network_error': false,
       'lost_update': false,
     };
+    if (remoteUnreadable) {
+      // нечитаемый чужой контейнер на Диске — не перетираем никогда
+      // (на свежем устройстве remoteBaseHash ещё null, обычный guard бы
+      // пропустил слепой PUT).
+      report['lost_update'] = true;
+      return report;
+    }
     final dirty = (items.keys.toList()..sort())
         .where((i) => items[i]!.dirty)
         .toList();
-    if (dirty.isEmpty && !metaDirty && pendingPut == null) {
+    // Первичный seed: контейнера на Диске ещё нет (remoteBaseHash == null),
+    // а локальные строки есть (апгрейд с сервера / выход из локального
+    // режима) — dirty-флага у них нет, но первый снапшот собрать обязаны,
+    // иначе локальный вольт так и не попадёт в контейнер.
+    final seedPush = remoteBaseHash == null && (items.isNotEmpty || tombstones.isNotEmpty);
+    if (dirty.isEmpty && !metaDirty && pendingPut == null && !seedPush) {
       return report;
     }
     if (remoteBaseHash != null) {
@@ -528,7 +661,7 @@ class DiskSyncClient {
       try {
         remoteSha = await transport.sha();
       } catch (e) {
-        // зеркало _is_network_error: HttpError — ответ сервера, не сеть
+        // зеркало _is_network_error: HTTP-ответ API — не сетевой сбой
         if (e is TransportError) return {'network_error': true};
         rethrow;
       }

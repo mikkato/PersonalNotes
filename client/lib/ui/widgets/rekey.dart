@@ -118,7 +118,7 @@ class _RekeyDialogState extends ConsumerState<_RekeyDialog> {
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Text('Введите аккаунт и пароль, которым были '
+          const Text('Введите имя хранилища и мастер-пароль, которым были '
               'зашифрованы заметки. Ключ проверяется на самих заметках — '
               'неподходящий ключ ничего не меняет.',
               style: TextStyle(fontSize: 13)),
@@ -127,7 +127,7 @@ class _RekeyDialogState extends ConsumerState<_RekeyDialog> {
             key: const Key('rekey-account'),
             controller: _account,
             enabled: !_busy,
-            decoration: const InputDecoration(labelText: 'Аккаунт'),
+            decoration: const InputDecoration(labelText: 'Имя хранилища (аккаунт)'),
           ),
           const SizedBox(height: 8),
           TextField(
@@ -135,7 +135,7 @@ class _RekeyDialogState extends ConsumerState<_RekeyDialog> {
             controller: _pw,
             enabled: !_busy,
             obscureText: true,
-            decoration: const InputDecoration(labelText: 'Пароль'),
+            decoration: const InputDecoration(labelText: 'Мастер-пароль'),
             onSubmitted: (_) => _busy ? null : _run(),
           ),
           if (_busy) ...[

@@ -122,7 +122,7 @@ class Dao {
     return row;
   }
 
-  Future<NoteRow> saveDecrypted(core.SyncClient c, String id) async {
+  Future<NoteRow> saveDecrypted(core.DiskSyncClient c, String id) async {
     final it = c.items[id]!;
     final (text, meta) = c.getNote(id);
     return upsertDecrypted(
@@ -170,7 +170,7 @@ class Dao {
     });
   }
 
-  Future<NoteRow?> loadItem(core.SyncClient c, String id) async {
+  Future<NoteRow?> loadItem(core.DiskSyncClient c, String id) async {
     final it = c.items[id];
     if (it == null) return null;
     try {
@@ -192,7 +192,7 @@ class Dao {
     }
   }
 
-  Future<List<NoteRow>> allNotes(core.SyncClient c) async {
+  Future<List<NoteRow>> allNotes(core.DiskSyncClient c) async {
     final rows = await db.select(db.items).get();
     final out = <NoteRow>[];
     for (final r in rows) {

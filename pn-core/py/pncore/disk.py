@@ -17,22 +17,104 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+import httpx
+
 from .crypto import _rand, _x_decrypt, _x_encrypt, seal_note, unseal_note
-from .sync import LocalItem, _is_network_error, merge_open_meta, now_iso, ulid
 
 CONTAINER_AAD = b"pnvault/v1"
 MAGIC = b"PNV1"
 SCHEMA = 1
 TOMBSTONE_TTL_DAYS = 90
-MAX_FILE_RETRIES = 2          # mirror of MAX_PUSH_RETRIES (file-level gacha)
+MAX_FILE_RETRIES = 2          # file-level gacha (бывший MAX_PUSH_RETRIES)
 
 
 class ContainerError(Exception):
     """Container malformed / AEAD failed / unknown schema."""
+
+
+@dataclass
+class LocalItem:
+    id: str
+    kind: str
+    body: str               # envelope b64
+    open_meta: dict
+    version: int            # local shadow version
+    synced_version: int     # мёртвое поле wire-совместимости (сервера нет)
+    updated_at: str
+    dirty: bool = False
+
+
+def _is_network_error(exc: BaseException) -> bool:
+    """Транспортная ошибка (connection refused / timeout / обрыв сокета), НЕ
+    HTTP-статус. HTTPStatusError — это ответ API, а не TransportError;
+    OSError — страховка для сырых транспортов (тот же смысл, что
+    «DioException-эквивалент» в dart-порте)."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return False
+    return isinstance(exc, (httpx.TransportError, OSError))
+
+
+def merge_open_meta(base: dict, local: dict, server: dict,
+                    local_ts: str, server_ts: str,
+                    full_remote: bool = False) -> dict:
+    """B3.1 (PERF_RELIABILITY): поключевой LWW-мердж openMeta.
+
+    Ключ есть только на одной стороне -> берём его. На обеих и значения
+    совпадают -> любое. Конфликт значения -> сторона с большим updatedAt
+    (tie -> server, как merge._lww). Ключ, удалённый ЛОКАЛЬНО и не тронутый
+    сервером (сравнительно с base), остаётся удалённым. Отсутствие ключа на
+    сервере НЕ считается удалением.
+
+    full_remote=True (409-путь / контейнер, где remote шлёт ПОЛНЫЙ item):
+    ключ, присутствующий в base и ОТСУТСТВУЮЩИЙ в remote, — серверное
+    удаление, симметричное локальному: не тронутый локально — удаляется;
+    изменённый локально — лока wins."""
+    out = dict(base or {})
+    b, l, s = base or {}, local or {}, server or {}
+    keys = set(l) | set(s)
+    if full_remote:
+        keys |= set(b)
+    for k in keys:
+        lv, sv = l.get(k), s.get(k)
+        if k not in l and k not in s:
+            out.pop(k, None)
+        elif k not in l:
+            if k in b and b[k] == sv:
+                out.pop(k, None)       # локальное удаление переживает
+            else:
+                out[k] = sv
+        elif k not in s:
+            if full_remote and k in b:
+                if lv == b[k]:
+                    out.pop(k, None)   # серверное удаление нетронутого
+                else:
+                    out[k] = lv        # локальная правка поверх — лока wins
+            else:
+                out[k] = lv    # сервер не прислал ключ = no-change
+        elif lv == sv:
+            out[k] = lv
+        else:
+            out[k] = lv if (local_ts or "") > (server_ts or "") else sv
+    return out
+
+
+def ulid(ts_ms: int | None = None) -> str:
+    """Crockford base32 ULID, 26 chars uppercase (§8)."""
+    AL = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    t = int(time.time() * 1000) if ts_ms is None else ts_ms
+    rand = int.from_bytes(os.urandom(10), "big")
+    val = (t << 80) | rand
+    return "".join(AL[(val >> (125 - 5 * k)) & 31] for k in range(26))
+
+
+def now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + \
+        ".%03dZ" % (int(time.time() * 1000) % 1000)
 
 
 def _sha(b: bytes) -> str:
@@ -113,6 +195,11 @@ class DiskSyncClient:
         default_factory=dict, repr=False)
     remote_base_hash: str | None = None
     remote_snapshot_id: str | None = None
+    # Контейнер скачан, но не читается текущим MK (чужой ключ/повреждение).
+    # Пока True — push запрещён: remote_base_hash мог и не установиться
+    # (свежее устройство), и read-before-write guard не сработал бы — PUT
+    # вслепую уничтожил бы чужую запись.
+    remote_unreadable: bool = False
     counter: int = 0
     meta_dirty: bool = False               # tombstone-изменения без dirty-items
     pending_put: dict | None = None       # {snapshotId, sha, itemIds}
@@ -120,7 +207,7 @@ class DiskSyncClient:
     sleep: Callable[[float], None] = time.sleep
     ghost_persister: Callable[[str, tuple | None, str], None] | None = None
 
-    # ---- local model (parity with SyncClient) ----
+    # ---- local model ----
     def new_note(self, item_id: str, text: str, meta: dict,
                  open_meta: dict | None = None) -> LocalItem:
         now = now_iso()
@@ -274,11 +361,13 @@ class DiskSyncClient:
 
     def _safe_pull(self) -> dict:
         """RE2026-урок: нечитаемый remote (чужая запись/битый контейнер) не
-        должен блокировать цикл — фиксируем ошибку, push сам упрётся в
-        sha-рассогласование и честно вернёт lost_update."""
+        должен блокировать цикл — фиксируем ошибку; push запрещён до тех пор,
+        пока контейнер не станет читаемым (см. remote_unreadable)."""
+        self.remote_unreadable = False
         try:
             return self.snapshot_pull()
         except ContainerError as exc:
+            self.remote_unreadable = True
             return {"applied": [], "merged": [], "conflicted": [],
                     "container_error": str(exc)}
 
@@ -327,8 +416,21 @@ class DiskSyncClient:
         report: dict[str, Any] = {"pushed": [], "merged": [],
                                   "conflicted": [], "network_error": False,
                                   "lost_update": False}
+        if self.remote_unreadable:
+            # нечитаемый чужой контейнер на Диске — не перетираем никогда
+            # (на свежем устройстве remote_base_hash ещё None, обычный
+            # guard бы пропустил слепой PUT).
+            report["lost_update"] = True
+            return report
         dirty = [i for i in sorted(self.items) if self.items[i].dirty]
-        if not dirty and not self.meta_dirty and self.pending_put is None:
+        # Первичный seed: контейнера на Диске ещё нет (remote_base_hash is
+        # None), а локальные строки есть (апгрейд с сервера / выход из
+        # локального режима) — dirty-флага у них нет, но первый снапшот
+        # собрать обязаны, иначе локальный вольт так и не попадёт в контейнер.
+        seed_push = (self.remote_base_hash is None and
+                     (self.items or self.tombstones))
+        if (not dirty and not self.meta_dirty and
+                self.pending_put is None and not seed_push):
             return report
         if self.remote_base_hash is not None:
             # read-before-write: не пишем вслепую поверх чужой записи

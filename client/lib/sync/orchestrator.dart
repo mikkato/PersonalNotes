@@ -98,6 +98,12 @@ class SyncOrchestrator {
   bool _again = false;
   Timer? _debounce;
 
+  /// S6: bounded deferred retries after lost_update (диск изменился под
+  /// нами). Без лимита пара вечно пишущих устройств гоняла бы бесконечный
+  /// цикл sync→lost_update→sync, упираясь в rate-limit Яндекса.
+  int _lostRetries = 0;
+  Timer? _lostRetryTimer;
+
   /// v1.2 ФИЧА 4: счётчик байт текущего цикла (пересоздаётся в _client()).
   CountingDiskTransport? _counting;
 
@@ -188,6 +194,18 @@ class SyncOrchestrator {
           dirtyCount: (await dao.dirtyIds()).length));
       return;
     }
+    // Диск не настроен (токена нет) — молчаливый no-op раньше оставлял
+    // статус-бар врущим («синхронизировано»). Теперь честная пометка:
+    // донесём до юзера «диск не настроен» (настройка токена — Настройки →
+    // Яндекс.Диск).
+    final tok = await diskToken();
+    if (tok == null || tok.isEmpty) {
+      _emit(_status.copyWith(
+          phase: 'idle',
+          error: 'disk_not_configured',
+          dirtyCount: (await dao.dirtyIds()).length));
+      return;
+    }
     // GAP-2: cheap offline gate — skip a doomed round-trip when the OS says
     // there is no connectivity at all (badge the UI instead). Best-effort:
     // plugin missing/errors (desktop/tests) => fall through and try anyway.
@@ -246,6 +264,19 @@ class SyncOrchestrator {
       final conflicted = _reportConflicted(res);
       final rep = res['push'];
       final pull = res['pull'];
+      if (pull is Map && pull['container_error'] != null) {
+        // Чужой/битый контейнер на Диске (другой MK, повреждение): локальная
+        // база не тронута, pncore не пишет поверх нечитаемого (guard в
+        // snapshotPush). Пользователь видит внятную ошибку, а не «тихий idle».
+        AppLog.i('sync',
+            'контейнер на Диске не читается текущим ключом: ${pull['container_error']}');
+        _emit(_status.copyWith(
+            phase: 'error',
+            error: 'foreign_container',
+            dirtyCount: dirty,
+            conflictedCount: conflicted));
+        return;
+      }
       if (rep is Map && rep['lost_update'] == true) {
         // нас перезаписали между GET и PUT после всех ретраев — отложить:
         // следующий цикл начнётся с pull чужого снапшота (merge сам разберётся)
@@ -257,6 +288,18 @@ class SyncOrchestrator {
             dirtyCount: dirty,
             conflictedCount: conflicted,
             lastSyncAt: _status.lastSyncAt));
+        // S6: ограниченный отложенный retry (2 попытки с удвоением паузы) —
+        // юзер не обязан тыкать «Синхронизировать» руками, и вечной петли
+        // при конкурентном писателе не возникает. Дальше спасают ресум
+        // приложения, pull-to-refresh и WorkManager (15 мин).
+        if (_lostRetries < 2) {
+          _lostRetries++;
+          final delaySec = _lostRetries == 1 ? 5 : 15;
+          AppLog.i('sync',
+              'отложенный повтор синка №$_lostRetries через ${delaySec}с');
+          _lostRetryTimer?.cancel();
+          _lostRetryTimer = Timer(Duration(seconds: delaySec), syncNow);
+        }
         return;
       }
       AppLog.i('sync',
@@ -575,6 +618,7 @@ class SyncOrchestrator {
 
   void dispose() {
     _debounce?.cancel();
+    _lostRetryTimer?.cancel();
     _connSub?.cancel();
     _statusCtl.close();
   }

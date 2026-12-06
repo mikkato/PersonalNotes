@@ -16,9 +16,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pncore.crypto import mk_from_password  # noqa: E402
+from pncore.crypto import mk_from_password, seal_note  # noqa: E402
 from pncore.merge import merge  # noqa: E402
-from pncore.sync import merge_open_meta  # noqa: E402
+from pncore.disk import (LocalItem, build_container, parse_container)  # noqa: E402
+from pncore.disk import merge_open_meta  # noqa: E402
 
 VECTORS_DIR = Path(__file__).resolve().parents[1] / "vectors"
 VECTORS_DIR.mkdir(parents=True, exist_ok=True)
@@ -173,6 +174,40 @@ MK_VECTORS = [
     {"email": "user+tag@поддомен.рф", "password": "🔑пароль-🚀"},
 ]
 
+# container-01: py-built E2EE container → dart parseContainer must decode it
+# byte-identically. Deterministic except the random nonce inside
+# each seal and the container itself → we ship the sealed ciphertext
+# (base64) plus everything dart needs to reconstruct & verify the plaintext
+# doc (header/items/tombstones) after parse.
+def _container_vector(mk: bytes) -> dict:
+    note_id = "01CONTAINER0NOTE0000000000"
+    folder_id = "01CONTAINER0FOLDER000000000"
+    env = seal_note(note_id, mk, "заметка 🌍\nline two",
+                    {"title": "Заметка", "tags": ["работа", "zeta"],
+                     "pinned": True, "folderId": folder_id,
+                     "markdown": True, "deleted": False, "trashedAt": None})
+    items = {
+        note_id: LocalItem(id=note_id, kind="note", body=env,
+                           open_meta={"tab": 1, "sel": {"a": 2, "b": [3, 4]}},
+                           version=7, synced_version=7,
+                           updated_at="2026-01-05T10:00:00.000Z"),
+        folder_id: LocalItem(id=folder_id, kind="folder",
+                             body=seal_note(folder_id, mk, "",
+                                            {"name": "Папка /", "index": 2}),
+                             open_meta={}, version=1, synced_version=1,
+                             updated_at="2026-01-04T09:00:00.000Z"),
+    }
+    tombstones = {
+        "01DEAD0000000000000000BEEF": {
+            "id": "01DEAD0000000000000000BEEF", "deletedAt": "2026-01-01T00:00:00Z",
+            "ttlExpiry": "2026-03-31T00:00:00Z", "kind": "note"},
+    }
+    blob = build_container(items, tombstones, mk, "gen-vectors", None, 42)
+    doc = parse_container(blob, mk)
+    return {"name": "container-py-built",
+            "containerB64": __import__("base64").b64encode(blob).decode(),
+            "expected": doc}
+
 
 def main() -> None:
     for old in list(VECTORS_DIR.glob("merge-*.json")) + list(VECTORS_DIR.glob("openmeta-*.json")):
@@ -214,6 +249,13 @@ def main() -> None:
         mk["vectors"].append({**v, "masterKeyHex": key.hex()})
     path = VECTORS_DIR / "mk.json"
     path.write_text(json.dumps(mk, ensure_ascii=False, indent=1) + "\n",
+                    encoding="utf-8")
+    print("wrote", path.name)
+
+    vec = _container_vector(mk_from_password(MK_VECTORS[0]["email"],
+                                             MK_VECTORS[0]["password"]))
+    path = VECTORS_DIR / "container-01-py-built.json"
+    path.write_text(json.dumps(vec, ensure_ascii=False, indent=1) + "\n",
                     encoding="utf-8")
     print("wrote", path.name)
 

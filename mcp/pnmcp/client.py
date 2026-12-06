@@ -136,8 +136,7 @@ class Session:
                     continue
                 self.cache.upsert({"id": iid, "kind": it.kind, "body": it.body,
                                    "openMeta": it.open_meta, "version": it.version,
-                                   "updatedAt": it.updated_at,
-                                   "publishedSlug": it.published_slug}, mk)
+                                   "updatedAt": it.updated_at}, mk)
 
     def _apply_cache(self, rep: dict[str, Any]) -> None:
         """Прогон client.items через diff кэша по (version, updated_at, envelope).
@@ -155,6 +154,5 @@ class Session:
                 if rows.get(iid) != (it.version, it.updated_at, it.body):
                     payload = {"id": iid, "kind": it.kind, "body": it.body,
                                "openMeta": it.open_meta, "version": it.version,
-                               "updatedAt": it.updated_at,
-                               "publishedSlug": it.published_slug}
+                               "updatedAt": it.updated_at}
                     self.cache.upsert(payload, mk)

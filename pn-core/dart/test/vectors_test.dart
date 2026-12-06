@@ -111,4 +111,21 @@ void main() {
       expect(hexOf(mk), v['masterKeyHex'], reason: 'MK for ${v['email']}');
     }
   }, timeout: const Timeout(Duration(minutes: 30)));
+
+  test('container-01: py-built container parses deep-equal (xinterop)', () {
+    final f = File('$dir/container-01-py-built.json');
+    final v = jsonDecode(f.readAsStringSync()) as Map;
+    final mk = mkFromPassword('alice@example.com', 'correcТ-конь♥123');
+    final blob = base64Decode(v['containerB64'] as String);
+    final doc = parseContainer(blob, mk);
+    expect(deepEq(doc, v['expected']), isTrue,
+        reason: 'container doc mismatch: ${jsonEncode(doc)}');
+    // plaintext round-trips through the note envelope codec too
+    final note = (doc['items'] as List).cast<Map>()
+        .firstWhere((m) => m['kind'] == 'note');
+    final res = unsealNote(note['id'] as String, mk, note['body'] as String);
+    expect(res.text, 'заметка 🌍\nline two');
+    expect(res.meta['title'], 'Заметка');
+    expect(deepEq(res.meta['tags'], ['работа', 'zeta']), isTrue);
+  }, timeout: const Timeout(Duration(minutes: 30)));
 }

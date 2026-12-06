@@ -155,7 +155,20 @@ class _RootGateState extends ConsumerState<RootGate>
 
   Future<String> _bootGate() async {
     final dao = ref.read(daoProvider);
-    final account = await dao.metaGet('pn_account');
+    var account = await dao.metaGet('pn_account');
+    if (account == null) {
+      // Upgrade-путь 1.8.x → 1.9.0: старый MK = Argon2id(email, пароль),
+      // email живёт в meta 'email'. pn_account нет, email есть → это
+      // legacy-база: поднимаем account из email ДО запроса пароля, иначе
+      // новый f(account, пароль) не расшифрует старую базу (MK-соль drift).
+      final legacyEmail = await dao.metaGet('email');
+      if (legacyEmail != null && legacyEmail.isNotEmpty) {
+        account = legacyEmail;
+        await dao.metaSet('pn_account', account);
+        AppLog.i('app',
+            'миграция 1.8.x: email поднят в account ($account) — MK-вывод не изменился');
+      }
+    }
     if (account == null) return 'login';
     ref.read(accountProvider.notifier).state = account;
     // MK restore from secure storage — the gate itself stays on UnlockScreen

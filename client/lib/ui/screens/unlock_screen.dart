@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:file_picker/file_picker.dart';
 
 import '../../crypto/biometric_unlock.dart';
 import '../../crypto/kit.dart';
@@ -107,7 +108,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
             _shake.forward(from: 0);
             if (mounted) {
               setState(() => _error =
-                  'Пароль не подошёл — заметки этим ключом не открываются');
+                  'Мастер-пароль не подошёл — заметки этим ключом не открываются');
             }
             return;
           }
@@ -124,7 +125,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
     } catch (e) {
       AppLog.i('unlock', 'пароль не подошёл');
       _shake.forward(from: 0);
-      if (mounted) setState(() => _error = 'Не удалось разблокировать');
+      if (mounted) setState(() => _error = 'Не удалось разблокировать — проверьте мастер-пароль');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -197,7 +198,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
   /// path never re-derives from the password, so kit nagging stays on pw).
   Future<void> _finishUnlock({bool biometric = false}) async {
     AppLog.i('unlock',
-        biometric ? 'сессия открыта (биометрия)' : 'сессия открыта (пароль)');
+        biometric ? 'хранилище открыто (биометрия)' : 'хранилище открыто (мастер-пароль)');
     if (!mounted) return;
     await ref.read(notesProvider.notifier).refresh();
     if (!mounted) return;
@@ -241,6 +242,100 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
     } catch (e) {
       // meta unreachable — silent (no nagging on errors)
       AppLog.i('unlock', 'kit-offer пропущен: $e');
+    }
+  }
+
+  /// S11 (ревизия): честный экран забытого пароля. Сервера нет — MK выводим
+  /// только из account+пароля, поэтому без Recovery Kit (.pnkit + ≥4 кода
+  /// или 12 слов) заметки не восстановить НИКАК. Обещать «сброс» было бы
+  /// ложью: предложить можно только восстановление из комплекта.
+  Future<void> _forgotPassword(BuildContext context) async {
+    final useKit = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        key: const Key('forgot-dialog'),
+        title: const Text('Мастер-пароль не восстанавливается'),
+        content: const Text(
+            'Заметки шифрует только ваш мастер-пароль. Сервера нет — '
+            'поддержать и сбросить пароль некому. Единственный путь — '
+            'Recovery Kit: файл .pnkit и ≥4 кода (или 12 слов), сохранённые '
+            'при настройке. Без комплекта заметки не восстановить.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('Закрыть')),
+          FilledButton(
+              key: const Key('forgot-use-kit'),
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Восстановить из .pnkit…')),
+        ],
+      ),
+    );
+    if (useKit != true || !mounted) return;
+    // файл комплекта
+    final picked = await FilePicker.platform.pickFiles(
+        type: FileType.custom, allowedExtensions: const ['pnkit']);
+    final path = picked?.files.single.path;
+    if (path == null || !mounted) return;
+    // ≥4 кода (формат 14-14-14-14, построчно)
+    if (!mounted) return;
+    final ctl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        key: const Key('kit-restore-dialog'),
+        title: const Text('Коды из комплекта'),
+        content: TextField(
+          key: const Key('kit-restore-codes'),
+          controller: ctl,
+          minLines: 4,
+          maxLines: 8,
+          decoration: const InputDecoration(
+              labelText: 'Не менее 4 кодов, по одному в строке'),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('Отмена')),
+          FilledButton(
+              key: const Key('kit-restore-submit'),
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Восстановить')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final codes = ctl.text
+        .split(RegExp(r'[\n,;]+'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final bytes = await File(path).readAsBytes();
+      final account = ref.read(accountProvider) ?? 'default';
+      final mk = await restoreMkFromFile(bytes, account, codes: codes);
+      final session = ref.read(mkSessionProvider);
+      await session.setMk(mk);
+      // восстановленный MK — новый источник истины: перезаряжаем биом.копию
+      if (await ref.read(daoProvider).metaGet('biometric_unlock') == '1') {
+        await session.storeBiometricMk(mk);
+      }
+      AppLog.i('unlock', 'MK восстановлен из .pnkit (коды приняты)');
+      await _finishUnlock();
+    } catch (e) {
+      AppLog.i('unlock', 'восстановление из .pnkit не удалось');
+      _shake.forward(from: 0);
+      // D6/E1: restoreMkFromFile уже отдаёт единственный текст без деталей
+      if (mounted) {
+        setState(() =>
+            _error = e is StateError ? e.message : userError(e));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -292,7 +387,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
                         // I1: toggle показа пароля (Argon2 ~10с на попытку —
                         // опечатка вслепую стоит дорого)
                         decoration: InputDecoration(
-                          labelText: 'Пароль',
+                          labelText: 'Мастер-пароль',
                           suffixIcon: IconButton(
                             tooltip: _showPw ? 'Скрыть' : 'Показать',
                             icon: Icon(_showPw
@@ -333,6 +428,14 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
                                 child:
                                     CircularProgressIndicator(strokeWidth: 2))
                             : const Text('Разблокировать'),
+                      ),
+                      // S11 (ревизия): забытый пароль — единственный путь,
+                      // Recovery Kit (.pnkit + коды/слова). Честно: без него
+                      // заметки не восстановить, сервера нет.
+                      TextButton(
+                        key: const Key('unlock-forgot-password'),
+                        onPressed: _busy ? null : () => _forgotPassword(context),
+                        child: const Text('Забыли мастер-пароль?'),
                       ),
                     ],
                   ),

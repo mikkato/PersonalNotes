@@ -307,7 +307,7 @@ class SettingsScreen extends ConsumerWidget {
                 // map to friendly RU before showing.
                 '${sync.error != null ? ' · ошибка: ${userError(sync.error!)}' : ''}\n'
                 'Передано: ↑${formatBytes(sync.bytesUp)} ↓${formatBytes(sync.bytesDown)}'
-                ' (сессия ↑${formatBytes(CountingDiskTransport.totalUp)}'
+                ' (за сеанс ↑${formatBytes(CountingDiskTransport.totalUp)}'
                 ' ↓${formatBytes(CountingDiskTransport.totalDown)})'),
             trailing: TextButton(
                 onPressed: () => ref.read(orchestratorProvider).syncNow(),
@@ -537,7 +537,7 @@ class SettingsScreen extends ConsumerWidget {
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
                     key: Key('disk-settings-snackbar'),
-                    content: Text('Настройки диска сохранены')));
+                    content: Text('Настройки Яндекс.Диска сохранены')));
               }
             },
           ),
@@ -546,8 +546,9 @@ class SettingsScreen extends ConsumerWidget {
           ListTile(
             key: const Key('wipe-db-tile'),
             title: const Text('Очистить локальную базу'),
-            subtitle: const Text('заметки, корзина, поиск — логины и ключ '
-                'останутся; несохранённые изменения будут потеряны'),
+            subtitle: const Text('заметки, корзина, поиск — мастер-ключ и '
+                'токен Диска останутся; несохранённые изменения будут '
+                'потеряны'),
             textColor: Theme.of(context).colorScheme.error,
             onTap: () async {
               final ok = await showDialog<bool>(
@@ -574,15 +575,18 @@ class SettingsScreen extends ConsumerWidget {
             onTap: () async {
               // UI/UX Pro Max рой C2: деструктивное действие (удаление MK,
               // токенов, биометрической копии и ключа LLM) теперь с
-              // подтверждением — случайный тап больше не выбрасывает в логин.
+              // подтверждением — случайный тап больше не выбрасывает на экран
+              // настройки.
               final yes = await showDialog<bool>(
                 context: context,
                 builder: (c) => AlertDialog(
                   key: const Key('logout-dialog'),
                   title: const Text('Выйти?'),
                   content: const Text(
-                      'Локальные ключи и сессии будут удалены. '
-                      'Для входа снова понадобится пароль.'),
+                      'С этого устройства будут удалены мастер-ключ, токен '
+                      'Яндекс.Диска и биометрическая копия. Заметки в '
+                      'контейнере на Диске не пострадают. Для входа снова '
+                      'понадобится мастер-пароль.'),
                   actions: [
                     TextButton(
                         onPressed: () => Navigator.pop(c, false),

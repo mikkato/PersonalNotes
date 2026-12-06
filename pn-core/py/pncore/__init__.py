@@ -8,11 +8,11 @@ from .crypto import (
     unseal_tagfolder,
 )
 from .merge import merge, merge_tags, merge_text, tokenize
-from .sync import SyncClient, ulid
+from .disk import LocalItem, ulid
 
 __all__ = [
     "SealError", "kdf_salt", "mk_from_password", "seal_note", "unseal_note",
     "unseal_tagfolder",
-    "merge", "merge_tags", "merge_text", "tokenize", "SyncClient", "ulid",
+    "merge", "merge_tags", "merge_text", "tokenize", "LocalItem", "ulid",
 ]
 __version__ = "0.1.0"

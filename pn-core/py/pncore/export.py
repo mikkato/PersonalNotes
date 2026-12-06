@@ -1,14 +1,14 @@
 """Export/import пользователя (SPEC §2.1: JSON full / Markdown / ENEX; импорт JSON/MD/ENEX/TXT).
 
-Экспорт берёт расшифрованные items из SyncClient (или из items-директории
+Экспорт берёт расшифрованные items из DiskSyncClient (или из items-директории
 JSON-дампа, как пишет pncore.cli) и отдаёт dict {filename: bytes} — caller сам
-пишет на диск (единый путь для live-клиента и тестов на MockTransport).
+пишет на диск (единый путь для live-клиента и тестов на FakeDisk).
 
 Форматы:
-* json  — один файл: все items (note — текст+meta; tag/folder — имя), revisions
-          если доступны (SyncClient.list_revisions / revision_body), служебные
-          поля с префиксом "_" при импорте отбрасываются -> lossless round-trip
-          для полей заметки (text/tags/folder/pinned/markdown).
+* json  — один файл: все items (note — текст+meta; tag/folder — имя),
+          служебные поля с префиксом "_" при импорте отбрасываются ->
+          lossless round-trip для полей заметки
+          (text/tags/folder/pinned/markdown).
 * md    — папка: <folder>/<ULID> <slug>.md на заметку, YAML front-matter
           (title/tags/folderId/pinned/created/updated); папки — подкаталоги.
 * enex — Evernote ENEX (без ресурсов): title=первая строка текста, content —
@@ -27,7 +27,7 @@ from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape as _xesc, unescape as _xunesc
 
 from .crypto import SealError
-from .sync import SyncClient, ulid, now_iso
+from .disk import LocalItem, now_iso, ulid
 
 ENEX_VERSION = "1.0"
 _ISO_RE = re.compile(r"(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})")
@@ -52,8 +52,11 @@ def _compact_to_iso(c: str | None) -> str | None:
 
 # ---------------- sources ----------------
 
-def _items_from_client(client: SyncClient) -> list[dict[str, Any]]:
-    """Все items из live-клиента; revisions — если сервер их отдаёт."""
+def _items_from_client(client) -> list[dict[str, Any]]:
+    """Все items из live disk-клиента (DiskSyncClient).
+
+    Revisions в server-less модели нет: история правок живёт только в
+    текущем контейнере (snapshot chain), отдельного revision-API больше нет."""
     out: list[dict[str, Any]] = []
     for iid in sorted(client.items):
         it = client.items[iid]
@@ -70,41 +73,8 @@ def _items_from_client(client: SyncClient) -> list[dict[str, Any]]:
                 rec["index"] = tf.get("index", 0)
         except (SealError, RuntimeError):
             rec["text"], rec["meta"] = None, None      # не наш ключ — помечаем
-        rec["revisions"] = _revisions(client, iid)
+        rec["revisions"] = []
         out.append(rec)
-    return out
-
-
-def _revisions(client: SyncClient, iid: str) -> list[dict]:
-    """Ревизии через GET /revisions (best effort: 404/403 -> [])."""
-    try:
-        r = client._http.get(f"/api/items/{iid}/revisions",
-                             params={"limit": 100},
-                             headers=client._headers())
-        if r.status_code != 200:
-            return []
-        versions = [v["version"] for v in r.json().get("revisions", [])]
-    except Exception:  # noqa: BLE001
-        return []
-    out = []
-    for v in versions:
-        try:
-            r = client._http.get(f"/api/items/{iid}/revisions/{v}",
-                                 headers=client._headers())
-            if r.status_code != 200:
-                continue
-            d = r.json()
-            text, meta = None, None
-            try:
-                from .crypto import unseal_note
-                text, meta = unseal_note(iid, client.mk, d["body"])
-            except (SealError, RuntimeError):
-                pass
-            out.append({"version": d["version"], "createdAt": d.get("createdAt"),
-                        "text": text, "meta": meta})
-        except Exception:  # noqa: BLE001
-            continue
-    out.sort(key=lambda x: x["version"])
     return out
 
 
@@ -172,7 +142,7 @@ def _folder_name(rec: dict, folders: dict[str, str]) -> str:
 
 
 def export_user(source, fmt: str = "json") -> dict[str, bytes]:
-    """source — SyncClient | путь к items-dir/export.json.
+    """source — DiskSyncClient | путь к items-dir/export.json.
     Возвращает {имя_файла(с относительным путём): bytes}."""
     if fmt not in ("json", "md", "enex"):
         raise ValueError(f"unknown fmt {fmt!r}")
@@ -305,9 +275,9 @@ def _import_items(items: list[dict], keep_ids: bool = False
     return notes, folder_map, kind_map
 
 
-def import_data(sync_client: SyncClient, source, fmt: str) -> dict:
+def import_data(disk_client, source, fmt: str) -> dict:
     """source — путь (файл/директория) или готовые items (list[dict]).
-    Создаёт items через sync_client и пушит. Возвращает отчёт push."""
+    Создаёт items через disk-клиента и делает snapshot_push. Возвращает отчёт push."""
     if isinstance(source, list):
         items = [dict(r) for r in source]
     elif fmt == "md":
@@ -337,8 +307,8 @@ def import_data(sync_client: SyncClient, source, fmt: str) -> dict:
     for rec in items:
         if rec.get("kind") in ("folder", "tag"):
             new_id = folder_map[rec["id"]]
-            sync_client.items[new_id] = _new_tagfolder(
-                sync_client, new_id, rec.get("name", ""),
+            disk_client.items[new_id] = _new_tagfolder(
+                disk_client, new_id, rec.get("name", ""),
                 rec.get("index", 0), kind=kind_map.get(rec["id"], "folder"))
     report = {"pushed": [], "merged": [], "conflicted": [], "folders": folder_map}
     for rec in notes:
@@ -353,9 +323,9 @@ def import_data(sync_client: SyncClient, source, fmt: str) -> dict:
         iid = rec["id"] if _valid_id(rec.get("id")) else ulid()
         om = {"deleted": bool(meta.get("deleted")), "sortKey": "0|" + ulid(),
               "folderOpenId": meta.get("folderId"), "published": False}
-        sync_client.new_note(iid, rec["text"], meta, open_meta=om)
+        disk_client.new_note(iid, rec["text"], meta, open_meta=om)
         report["pushed"].append(iid)
-    rep = sync_client.push()
+    rep = disk_client.snapshot_push()
     report["ack"] = rep
     return report
 
@@ -365,10 +335,10 @@ def _valid_id(x) -> bool:
     return isinstance(x, str) and len(x) == 26 and set(x) <= AL
 
 
-def _new_tagfolder(client: SyncClient, item_id: str, name: str, index: int,
+def _new_tagfolder(client, item_id: str, name: str, index: int,
                    kind: str = "folder"):
-    """Собрать tag/folder item (envelope как в PROTOCOL §2) и зарегистрировать
-    в модели клиента dirty-строкой (pncore не имеет такого билдера)."""
+    """Собрать tag/folder item (envelope как в §2) и зарегистрировать
+    в модели disk-клиента dirty-строкой (pncore не имеет такого билдера)."""
     import base64
     from .crypto import (KEY_LEN, NONCE_LEN, VERSION_BYTE, _rand, _x_encrypt)
     meta = {"title": name, "tags": [], "pinned": False, "folderId": None,
@@ -385,6 +355,5 @@ def _new_tagfolder(client: SyncClient, item_id: str, name: str, index: int,
     env = (bytes([VERSION_BYTE]) + len(sealed_meta).to_bytes(24, "big")
            + wn + _x_encrypt(client.mk, wn, dek, aad + b"dek")
            + sealed_meta + sealed_body)
-    from .sync import LocalItem
     return LocalItem(item_id, kind, base64.b64encode(env).decode(),
                      {}, 0, 0, now_iso(), dirty=True)

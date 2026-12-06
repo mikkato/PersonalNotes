@@ -144,7 +144,7 @@ void main() {
     }
 
     expect(await dao.metaGet('local_only'), isNull);
-    // стартовое настроечное окно: аккаунт + токен диска + «Создать пароль»
+    // стартовое настроечное окно: аккаунт + токен диска + «Создать мастер-пароль»
     expect(find.byType(LoginScreen), findsOneWidget);
     expect(find.byKey(const Key('login-create-vault')), findsOneWidget);
     // MK не переживает выход из режима

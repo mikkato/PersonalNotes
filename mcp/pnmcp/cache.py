@@ -1,7 +1,7 @@
 """Локальный SQLite-кэш pnmcp (PAT_MCP_DESIGN §6).
 
-Plaintext живёт только здесь (SPEC 2.3). Схема ближе к PROTOCOL §6, чем 1-в-1:
-ghost/synced_version/dirty живут в памяти SyncClient; кэш — проекция pull/ack.
+Plaintext живёт только здесь (SPEC 2.3). ghost/synced_version/dirty живут в
+памяти DiskSyncClient; кэш — проекция pull/ack.
 """
 from __future__ import annotations
 
@@ -289,13 +289,6 @@ class LocalCache:
                ORDER BY score LIMIT ?""", (match, limit)).fetchall()
         return [{"id": r["id"], "title": r["title"] or "",
                  "score": -r["score"], "snippet": r["snippet"]} for r in rows]
-
-    def published_slugs(self) -> dict[str, str]:
-        """id -> slug для всех опубликованных заметок (резолв pn://-ссылок)."""
-        rows = self._conn.execute(
-            "SELECT id, published_slug FROM items "
-            "WHERE published_slug IS NOT NULL").fetchall()
-        return {r["id"]: r["published_slug"] for r in rows}
 
     def list_kind(self, kind: str, mk: bytes | None = None) -> list[dict[str, Any]]:
         """tag/folder items: имя из тела-конверта; noteCount — из кэша."""

@@ -76,6 +76,9 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
           // markdown tree zipped so the share sheet can carry folders
           name = archiveFileName().replaceAll('.pnzip', '-md.zip');
           bytes = mdArchive(md);
+        case 'enex':
+          name = 'PersonalNotes-export.enex';
+          bytes = exportEnex(records);
         default:
           name = archiveFileName();
           bytes = buildArchiveZip(records);
@@ -164,6 +167,10 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
                   key: const Key('export-md'),
                   onPressed: _busy ? null : () => _run('md'),
                   child: const Text('Markdown')),
+              FilledButton(
+                  key: const Key('export-enex'),
+                  onPressed: _busy ? null : () => _run('enex'),
+                  child: const Text('ENEX')),
               FilledButton(
                   key: const Key('export-zip'),
                   onPressed: _busy ? null : () => _run('zip'),
