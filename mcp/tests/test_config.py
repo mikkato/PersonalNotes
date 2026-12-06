@@ -35,7 +35,7 @@ def test_token_and_path(monkeypatch):
     _set_env(monkeypatch, YADISK_TOKEN=TOKEN, PN_PASSWORD="***")
     cfg = Config.from_env()
     assert cfg.token == TOKEN
-    assert cfg.path == DEFAULT_YADISK_PATH == "app:PersonalNotes/PersonalNotes.pnote"
+    assert cfg.path == DEFAULT_YADISK_PATH == "app:/PersonalNotes.pnote"
     _set_env(monkeypatch, YADISK_TOKEN=TOKEN, PN_PASSWORD="***",
              YADISK_PATH="app:Other/x.pnote")
     assert Config.from_env().path == "app:Other/x.pnote"

@@ -2,7 +2,7 @@
 
 env:
   YADISK_TOKEN  — OAuth-токен Яндекс.Диска (обязателен)
-  YADISK_PATH   — путь контейнера (default app:PersonalNotes/PersonalNotes.pnote)
+  YADISK_PATH   — путь контейнера (default app:/PersonalNotes.pnote)
   PN_PASSWORD   — пароль (только для MK; обязателен)
   PN_ACCOUNT    — аккаунтный id для MK-соли (default "default"; СМ. client.py:
                   mk_from_password(account, password) — Flutter-клиент обязан
@@ -21,7 +21,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-DEFAULT_YADISK_PATH = "app:PersonalNotes/PersonalNotes.pnote"
+DEFAULT_YADISK_PATH = "app:/PersonalNotes.pnote"
 DEFAULT_ACCOUNT = "default"
 VALID_SCOPES = ("read", "write")
 

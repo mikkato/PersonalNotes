@@ -197,6 +197,15 @@ sync():
    экспорт-фолбэк; релиз v1.9.0 с предупреждением «синк через Яндекс.Диск».
 
 ## Решения пользователя (2026-12-06)
+0. **Live-контракт проверен 2026-12-06 (18/18 PASS против живого Диска):**
+   путь — `app:/PersonalNotes.pnote` (со СЛЭШЕМ: `app:` без `/` →
+   DiskPathFormatError; префикс `app:`/`disk:` для PUT обязателен);
+   custom_properties пишутся только PATCH `/resources/?path=` + JSON-тело
+   (POST modification-properties/properties → 405); download/upload href
+   302-редиректят на mds.storage.yandex.net — follow redirects;
+   overwrite=true перезаписывает без конфликтных копий; битый токен → 401;
+   30 meta-запросов без 429; `/resources/revisions` на app:/ не работает
+   (400) — история на Яндексе недоступна, что подтверждает «история умирает».
 1. История версий заметок УМИРАЕТ (ItemRevision не портируем, history_screen удаляется).
 2. Файл лежит в ПАПКЕ ПРИЛОЖЕНИЯ: `app:PersonalNotes/PersonalNotes.pnote`
    (скоуп cloud_api:disk.app_folder, в корень Диска не лезем).

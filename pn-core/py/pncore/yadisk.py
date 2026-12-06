@@ -17,7 +17,9 @@ from typing import Any
 import httpx
 
 API = "https://cloud-api.yandex.net/v1/disk"
-DEFAULT_PATH = "app:PersonalNotes/PersonalNotes.pnote"
+# app:/ (с слэшем!) — папка приложения, авто-создаётся в «Приложения/<app>»
+# (docs concepts/app-folders); без слэша API отдаёт DiskPathFormatError.
+DEFAULT_PATH = "app:/PersonalNotes.pnote"
 SHA_PROP = "pnsha"
 
 
@@ -51,8 +53,9 @@ class YandexDiskTransport:
                            params={"path": self.path}, headers=self._h())
         r.raise_for_status()
         href = r.json()["href"]
-        # download href carries auth in the URL; no OAuth header here
-        d = self._http.get(href)
+        # download href carries auth in the URL; no OAuth header here.
+        # href 302-редиректит на mds.storage.yandex.net — follow (live-test).
+        d = self._http.get(href, follow_redirects=True)
         d.raise_for_status()
         self._sha_cache = hashlib.sha256(d.content).hexdigest()
         return d.content
@@ -64,15 +67,16 @@ class YandexDiskTransport:
                            headers=self._h())
         r.raise_for_status()
         href = r.json()["href"]
-        u = self._http.put(href, content=data)
+        u = self._http.put(href, content=data, follow_redirects=True)
         u.raise_for_status()
         self._sha_cache = sha
-        # marker for cheap sha() (custom prop, best effort — sha256 stays
-        # authoritative via download)
+        # marker for cheap sha() (custom prop; docs meta-add: PATCH /resources/
+        # + JSON body; limit 1024 chars total). sha256 stays authoritative
+        # via download if the property is unavailable.
         try:
-            self._http.post(f"{API}/resources/modification-properties",
-                            params={"path": self.path, "key": SHA_PROP,
-                                    "value": sha}, headers=self._h())
+            self._http.patch(f"{API}/resources/",
+                             params={"path": self.path}, headers=self._h(),
+                             json={"custom_properties": {SHA_PROP: sha}})
         except Exception:  # noqa: BLE001
             pass
 

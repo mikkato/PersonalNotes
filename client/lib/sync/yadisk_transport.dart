@@ -23,7 +23,9 @@ import 'package:crypto/crypto.dart' as c;
 import 'package:pncore/pncore.dart' as core;
 
 const String yandexApiBase = 'https://cloud-api.yandex.net/v1/disk';
-const String defaultDiskPath = 'app:PersonalNotes/PersonalNotes.pnote';
+// app:/ (со слэшем) — папка приложения, авто-создаётся в «Приложения/<app>»
+// (docs concepts/app-folders); без слэша API отвечает DiskPathFormatError.
+const String defaultDiskPath = 'app:/PersonalNotes.pnote';
 
 /// OAuth rejected (401/403) — the token must be replaced. Deliberately NOT a
 /// TransportError: pncore's sync() folds TransportError into
@@ -107,14 +109,17 @@ class YandexDiskTransport implements core.DiskTransport {
   Future<Uint8List?> get() async {
     final meta = await _meta();
     if (meta == null) return null;
-    String href = '';
-    final extra = meta['embedded'] is Map ? meta['embedded'] as Map : null;
-    final payload = extra ?? meta;
-    href = (payload['href'] as String?) ?? '';
+    // contents are fetched via /resources/download -> one-time href
+    final r = await _apiJson('resources/download',
+        _api('resources/download'));
+    final href = r.json['href'] as String? ?? '';
     if (href.isEmpty) {
-      href = _api('resources/download', const {}).toString();
+      throw DiskApiError(200, 'download: missing href');
     }
     final req = await _clientUrl('GET', Uri.parse(href));
+    // href 302-редиректит на mds.storage.yandex.net (live-тест 2026-12-06)
+    req.followRedirects = true;
+    req.maxRedirects = 5;
     final resp = await req.close().timeout(const Duration(seconds: 60));
     _check(resp.statusCode);
     final builder = BytesBuilder(copy: false);
@@ -133,20 +138,26 @@ class YandexDiskTransport implements core.DiskTransport {
       throw DiskApiError(200, 'upload: missing href');
     }
     final req = await _clientUrl('PUT', Uri.parse(href));
+    req.followRedirects = true;
+    req.maxRedirects = 5;
     req.add(data);
     final resp = await req.close().timeout(const Duration(seconds: 60));
     final body = await utf8.decoder.bind(resp).join();
     _check(resp.statusCode, body);
     // best-effort: cache the ciphertext sha in custom_properties so sha()
     // stays a cheap meta read for every device (Yandex has no ETag we trust).
+    // Contract (docs meta-add + live-тест): PATCH /resources/?path= + JSON
+    // body {"custom_properties": {...}}; GET с query НЕ работает.
     try {
       final sha = c.sha256.convert(data).toString();
-      await _apiJson(
-          'resources',
-          Uri.parse('$yandexApiBase/resources').replace(queryParameters: {
-            'path': path,
-            'custom_properties': jsonEncode({'pnsha': sha}),
-          }));
+      final uri = Uri.parse('$yandexApiBase/resources/')
+          .replace(queryParameters: {'path': path});
+      final req = await _clientUrl('PATCH', uri);
+      req.headers.set(HttpHeaders.authorizationHeader, 'OAuth $token');
+      req.headers.contentType = ContentType.json;
+      req.add(utf8.encode(jsonEncode({'custom_properties': {'pnsha': sha}})));
+      final resp = await req.close().timeout(const Duration(seconds: 30));
+      await resp.drain<void>();
     } catch (_) {}
   }
 

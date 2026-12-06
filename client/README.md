@@ -1,17 +1,39 @@
-# personalnotes
+# PersonalNotes — клиент (Flutter)
 
-A new Flutter project.
+E2EE-заметки. Синхронизация — через ОДИН контейнерный файл
+`PersonalNotes.pnote` в папке приложения на Яндекс.Диске
+(`app:/PersonalNotes.pnote`). Сервера больше нет: клиенты = это приложение,
+`pn-core` CLI и MCP-сервер.
 
-## Getting Started
+## Первый запуск / авторизация Яндекс.Диска
 
-This project is a starting point for a Flutter application.
+1. Получить OAuth-токен для приложения с client_id
+   `78d46263e5da40088e449bfaa428d073` со скоупами:
+   `cloud_api:disk.write cloud_api:disk.read cloud_api:disk.info cloud_api:disk.app_folder`.
+   Простейший путь (implicit flow) — открыть в залогиненном браузере:
 
-A few resources to get you started if this is your first Flutter project:
+   ```
+   https://oauth.yandex.ru/authorize?response_type=token&client_id=78d46263e5da40088e449bfaa428d073
+   ```
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+   Токен придёт в фрагменте URL (`#access_token=...`).
+2. В приложении: «Разблокировка» → «Первый запуск»: e-mail (или любое имя
+   аккаунта — он соль ключа), мастер-пароль, токен Яндекс.Диска.
+   Внимание: аккаунт+пароль восстановить невозможно, ключ выводится из них.
+3. Приложение само создаст контейнер в папке приложения и будет синкать его
+   при каждом цикле. Путь контейнера настраивается в настройках
+   (`YADISK_PATH` в CLI/MCP; по умолчанию `app:/PersonalNotes.pnote`).
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+## Контракт с API (проверен live 2026-12-06)
+
+- путь обязан быть `app:/...` или `disk:/...` (без префикса/слэша —
+  `DiskPathFormatError`);
+- загрузка: `GET /resources/upload?overwrite=true` → `PUT` на одноразовый
+  href; скачивание: `GET /resources/download` → GET href; href'ы
+  302-редиректят на mds.storage.yandex.net — follow redirects;
+- маркер версии контейнера — sha256 шифртекста в custom_properties (`pnsha`),
+  пишется `PATCH /resources/?path=` + JSON-тело (иные методы → 405);
+- CAS у Яндекса нет — конкуренция решается на уровне клиента
+  (read-before-write + post-condition + ретраи, `pncore/disk.py`).
+
+Подробности формата и цикла синка: `docs/disk-sync-revision.md`.

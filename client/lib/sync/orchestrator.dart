@@ -68,7 +68,7 @@ class SyncStatus {
 /// Meta keys (SyncMeta) — sync-state moved off the server into local meta.
 const String kMetaAccount = 'pn_account'; // stable MK key (NOT an email)
 const String kMetaDiskPath = 'disk_file'; // Yandex Disk path of container
-const String kDiskFileDefault = 'app:PersonalNotes/PersonalNotes.pnote';
+const String kDiskFileDefault = 'app:/PersonalNotes.pnote';
 
 class SyncOrchestrator {
   final AppDatabase db;
