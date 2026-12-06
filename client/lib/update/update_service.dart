@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -9,6 +8,16 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../util/applog.dart';
+
+/// Минимальный Sink для chunked-конверсии sha256 (без зависимости convert).
+class _DigestSink implements Sink<Digest> {
+  Digest? _value;
+  Digest? get value => _value;
+  @override
+  void add(Digest data) => _value = data;
+  @override
+  void close() {}
+}
 
 /// Обновление по воздуху (v1.7.5): GitHub Releases mikkato/PersonalNotes.
 /// Проверка — публичный API latest; скачивание APK в кэш приложения;
@@ -59,11 +68,10 @@ class UpdateService {
         : r.data as Map<String, dynamic>;
     final tag = data['tag_name'] as String? ?? '';
     // RE2026 H8: sha256 APK публикуется в теле релиза ('sha256: <64 hex>').
-    final digest =
-        RegExp(r'sha256:\s*([0-9a-fA-F]{64})').firstMatch(
-                data['body'] as String? ?? '')?
-            .group(1)
-            ?.toLowerCase();
+    final bodyText = data['body'];
+    final m = RegExp(r'sha256:\s*([0-9a-fA-F]{64})')
+        .firstMatch(bodyText is String ? bodyText : '');
+    final digest = m == null ? null : m.group(1)!.toLowerCase();
     final assets = (data['assets'] as List? ?? const []);
     for (final a in assets) {
       final name = a['name'] as String? ?? '';
@@ -80,21 +88,17 @@ class UpdateService {
   }
 
   /// Инкрементальный sha256 по файлу (APK десятки МБ — без readAsBytes
-  /// целиком). Только dart:stdlib + crypto (convert — transitive, не зовём).
+  /// целиком). RE2026 H8.
   static Future<String> sha256OfFile(String path) async {
-    final completer = Completer<String>();
-    final out = ByteConversionSink.withCallback((bytes) => completer.complete(
-        bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join()));
-    final input = sha256.startChunkedConversion(out);
-    try {
-      await for (final chunk in File(path).openRead()) {
-        input.add(chunk);
-      }
-      input.close();
-    } catch (e, st) {
-      if (!completer.isCompleted) completer.completeError(e, st);
+    final sink = _DigestSink();
+    final input = sha256.startChunkedConversion(sink);
+    await for (final chunk in File(path).openRead()) {
+      input.add(chunk);
     }
-    return completer.future;
+    input.close();
+    final d = sink.value;
+    if (d == null) throw StateError('sha256 sink пуст');
+    return d.toString();
   }
 
   static dynamic _jsonDecode(String s) => jsonDecode(s);
