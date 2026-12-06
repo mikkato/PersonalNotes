@@ -163,13 +163,14 @@ class YandexDiskTransport implements core.DiskTransport {
 
   @override
   Future<String?> sha() async {
-    final meta = await _meta();
-    if (meta == null) return null;
-    final props = meta['custom_properties'];
-    if (props is Map && props['pnsha'] is String) {
-      return props['pnsha'] as String;
-    }
-    // fallback: hash what we download (expensive but honest)
+    // v1.9.4 (рой): авторитет — ТОЛЬКО download-хеш (контракт
+    // docs/yandex-disk-api.md: «sha256 stays authoritative via download»).
+    // pnsha в custom_properties устарел: PATCH ставился best-effort и молча
+    // терялся, а meta-рид мог отдать старое значение — ядро получало
+    // перманентный lost_update (remoteBaseHash из download-хеша никогда не
+    // сходил с pnsha), и tombstones/правки не пушились вечно. Контейнер —
+    // единицы КБ, download дешевле отладочных «вечных» конфликтов. pnsha
+    // по-прежнему пишется в put() для совместимости со старыми сборками.
     final data = await get();
     if (data == null) return null;
     return c.sha256.convert(data).toString();

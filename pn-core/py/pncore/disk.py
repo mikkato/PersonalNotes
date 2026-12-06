@@ -303,7 +303,12 @@ class DiskSyncClient:
                     report["conflicted"].append(item_id)
                 else:
                     # удаление не старше item-версии на remote: tombstone
-                    # побеждает явно, item не живёт.
+                    # побеждает явно, item не живёт. id уходит из remote_ids,
+                    # иначе нижний цикл ошибочно пропустит tombstone этого id
+                    # как "resurrected upstream" и не подхватит удалённый/
+                    # более свежий remote-tombstone (потеря удаления ->
+                    # zombie после TTL-чистки локального tombstone).
+                    remote_ids.discard(item_id)
                     self.tombstones[item_id] = tomb
                     self._drop_item(item_id, tomb["deletedAt"])
                     continue

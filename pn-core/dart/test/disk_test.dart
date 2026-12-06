@@ -141,6 +141,89 @@ void main() {
     expect(a.tombstones.containsKey('01A'), isTrue);
   });
 
+  test('stale snapshot after failed push does not resurrect', () async {
+    // Deadlock resurrection (порт test_stale_snapshot_after_failed_push_no_resurrect):
+    // push не закрепился (post-check sha != snap_sha, retry тянет тот же
+    // старый снапшот). Локальный tombstone обязан победить remote item с
+    // updatedAt <= deletedAt: item НЕ возвращается в applied, tombstone
+    // сохраняется, и победивший контейнер на диске не содержит item.
+    final disk = FakeDisk();
+    final a = _client(disk, 'devA');
+    a.newNote('01X', 'текст', {'title': 't'});
+    await a.sync(); // 01X на «диске»
+
+    final stale = _StalePush(disk);
+    a.transport = stale;
+    a.deleteNote('01X');
+    final r = await a.sync();
+    expect((r['push'] as Map)['lost_update'], isTrue); // пуш не закрепился
+    expect(a.items.containsKey('01X'), isFalse); // zombie не воскрес
+    expect(a.tombstones.containsKey('01X'), isTrue);
+    final pull = r['pull'];
+    if (pull is Map) {
+      expect((pull['applied'] as List).contains('01X'), isFalse);
+    }
+    // транспорт чинится — следующий цикл обязан запушить без 01X
+    stale.force = true;
+    final r2 = await a.sync();
+    expect((r2['push'] as Map)['lost_update'], isNot(true));
+    final doc = parseContainer(disk.data!, mk);
+    expect((doc['items'] as List).map((e) => (e as Map)['id']),
+        isNot(contains('01X')));
+    expect((doc['tombstones'] as List).map((e) => (e as Map)['id']),
+        contains('01X'));
+  });
+
+  test('local tombstone win drops id from remote set: no zombie re-apply',
+      () async {
+    // Тот же deadlock, но в старом снапшоте рядом с item лежит и remote
+    // tombstone. С багом победивший локальный tombstone не вычёркивает id
+    // из remote_ids, цикл по remote tombstones считает item «resurrected
+    // upstream» и пропускает удалённый remote tombstone; локальный tombstone
+    // (TTL истёк за офлайн) вычищается purge'ом, и retry-цикл
+    // pull->lost_update->pull ре-применяет zombie через main-ветку
+    // (it == null -> applied). Фикс: при победе tombstone id НЕ должен
+    // считаться живым на remote (remoteIds.remove), чтобы удалённый remote
+    // tombstone применился и deletion осталась жива.
+    final disk = FakeDisk();
+    final a = _client(disk, 'devA');
+    a.newNote('01X', 'текст', {'title': 't'});
+    await a.sync(); // item 01X на диске
+    // «удалить навсегда» долетело криво: в контейнере item НЕ вычищен, но
+    // tombstone уже лежит (deletedAt позже item.updatedAt, TTL свежий).
+    a.tombstones['01X'] = {
+      'id': '01X',
+      'deletedAt': '2030-01-01T00:00:00.000Z',
+      'deletedBy': 'devB',
+      'ttlExpiry': '2030-04-01T00:00:00Z',
+    };
+    final snapMixed = a.snapshotBuild(); // item + tombstone в одном снапшоте
+    await disk.put(snapMixed);
+    a.tombstones.remove('01X');
+
+    final v = _client(disk, 'devV');
+    await v.sync(); // victim тянет item (remote tombstone пропущен by-design)
+    v.ttlDays = -1; // device офлайн дольше TTL: локальный tombstone просрочен
+    v.deleteNote('01X');
+    final stale = _StalePush(disk);
+    v.transport = stale;
+    final r = await v.sync();
+    expect((r['push'] as Map)['lost_update'], isTrue);
+    // retry-цикл pull->lost_update->pull не имеет права ре-применить zombie
+    expect((r['pull'] as Map)['applied'].contains('01X'), isFalse);
+    expect(v.items.containsKey('01X'), isFalse);
+    expect(v.tombstones.containsKey('01X'), isTrue); // tombstone жив
+    // транспорт чинится: победивший контейнер без item, с tombstone
+    stale.force = true;
+    final r2 = await v.sync();
+    expect((r2['push'] as Map)['lost_update'], isNot(true));
+    final doc = parseContainer(disk.data!, mk);
+    expect((doc['items'] as List).map((e) => (e as Map)['id']),
+        isNot(contains('01X')));
+    expect((doc['tombstones'] as List).map((e) => (e as Map)['id']),
+        contains('01X'));
+  });
+
   test('edit after delete resurrects as conflict', () async {
     final disk = FakeDisk();
     final a = _client(disk, 'devA');
@@ -220,6 +303,26 @@ void main() {
     ]);
     expect(() => parseContainer(blob, mk), throwsA(isA<ContainerError>()));
   });
+}
+
+/// Зеркало StalePush(FakeDisk) из test_disk.py: PUT не закрепился — get/sha
+/// всегда показывают старую запись, пока force=false; force=true — победившая
+/// запись видна (sha() никогда != sha нашего PUT, пока force=false).
+class _StalePush implements DiskTransport {
+  final FakeDisk inner;
+  bool force = false;
+  _StalePush(this.inner);
+
+  @override
+  Future<Uint8List?> get() => inner.get();
+
+  @override
+  Future<void> put(Uint8List d) async {
+    if (force) await inner.put(d); // иначе PUT в никуда
+  }
+
+  @override
+  Future<String?> sha() => inner.sha();
 }
 
 /// Зеркало Racer(FakeDisk) из test_disk.py: sha() #1 — честный baseline,

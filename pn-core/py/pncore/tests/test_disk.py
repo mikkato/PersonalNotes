@@ -176,6 +176,99 @@ def test_tombstone_ttl_purge():
     assert doc["tombstones"] == []
 
 
+def test_stale_snapshot_after_failed_push_no_resurrect():
+    """Deadlock resurrection: push не закрепился (post-check sha != snap_sha,
+    retry тянет тот же старый снапшот). Локальный tombstone обязан победить
+    remote item c updatedAt <= deletedAt: item НЕ возвращается в applied,
+    tombstone сохраняется, и победивший контейнер на диске не содержит item."""
+    disk = FakeDisk()
+    a = _client(disk, "devA")
+    a.new_note("01X", "текст", {"title": "t"})
+    a.sync()                                   # 01X на «диске»
+
+    class StalePush(FakeDisk):
+        """PUT не закрепился: get/sha всегда показывают старый снапшот,
+        пока force=False; force=True — победившая запись видна."""
+        def __init__(self, inner):
+            self.inner, self.force = inner, False
+
+        def get(self):
+            return self.inner.get()
+
+        def put(self, data):
+            if self.force:
+                self.inner.put(data)           # иначе PUT в никуда
+
+        def sha(self):
+            return self.inner.sha()            # никогда != sha(нашего PUT)
+
+    a.transport = StalePush(disk)
+    a.delete_note("01X")
+    r = a.sync()
+    assert r["push"]["lost_update"] is True    # пуш не закрепился
+    assert "01X" not in a.items                # zombie не воскрес
+    assert "01X" in a.tombstones               # tombstone сохранён
+    assert "01X" not in r["pull"]["applied"]   # не применён обратно ни на одной итерации
+    # теперь транспорт чинится — следующий цикл обязан запушить без X
+    a.transport.force = True
+    r2 = a.sync()
+    assert r2["push"].get("lost_update") is not True
+    doc = parse_container(disk.get() or b"", MK)
+    assert "01X" not in [i["id"] for i in doc["items"]]
+    assert "01X" in [t["id"] for t in doc["tombstones"]]
+
+
+def test_tombstone_win_not_marked_resurrected_adopts_newer_remote_tomb():
+    """Red-before-fix регресс на remote_ids-утечку: старый снапшот содержит
+    живой item X (старый updatedAt) И более свежий remote tombstone X.
+    При победе локального tombstone над item-версией id обязан уйти из
+    remote_ids — иначе нижний цикл помечает его 'resurrected upstream',
+    не подхватывает свежий remote-tombstone, и локальный старый tombstone
+    (с более ранним ttlExpiry) переживает TTL-чистку позже, чем должен:
+    потеря чужого удаления -> zombie после истечения TTL."""
+    stale_t = "2020-01-01T00:00:00.000Z"
+    newer_tomb = {"id": "01X", "deletedAt": "2999-01-01T00:00:00.000Z",
+                  "deletedBy": "devC", "ttlExpiry": "9999-12-31T00:00:00Z"}
+
+    # --- «Диск»: сначала просто item X со старым updatedAt ---
+    disk = FakeDisk()
+    seed = _client(disk, "devSeed")
+    seed.new_note("01X", "старое", {"title": "t"})
+    seed.items["01X"].updated_at = stale_t
+    disk.put(seed.snapshot_build())
+
+    a = _client(disk, "devA")
+    a.sync()                                   # pull: X применён
+    assert "01X" in a.items
+
+    # --- локальное удаление ---
+    a.delete_note("01X")
+    local_tomb = a.tombstones["01X"]["deletedAt"]
+
+    # --- remote отдал старый снапшот: item X@2020 + СВЕЖИЙ tombstone X@2999
+    # ( снапшот узла devC, где zombie-item ещё не вычистился ) ---
+    mixed = _client(disk, "devC")
+    mixed.new_note("01X", "старое", {"title": "t"})
+    mixed.items["01X"].updated_at = stale_t
+    mixed.tombstones["01X"] = dict(newer_tomb)
+    disk.put(mixed.snapshot_build())
+
+    r = a.sync()
+    # tombstone победил item (updatedAt 2020 <= deletedAt): item не воскрес
+    assert "01X" not in a.items
+    assert "01X" not in r["pull"]["applied"]
+    # И нижний цикл НЕ имел права пропустить remote-tombstone как
+    # 'resurrected upstream': свежее удаление должно быть подхвачено
+    assert a.tombstones["01X"]["deletedAt"] == newer_tomb["deletedAt"], (
+        "новый remote tombstone не подхвачен — id остался в remote_ids "
+        f"и был помечен resurrected (локальный: {local_tomb})")
+    # победивший контейнер: X только как tombstone, не как item
+    doc = parse_container(disk.get() or b"", MK)
+    assert "01X" not in [i["id"] for i in doc["items"]]
+    tombs = {t["id"]: t for t in doc["tombstones"]}
+    assert tombs["01X"]["deletedAt"] == newer_tomb["deletedAt"]
+
+
 def test_pending_put_recovery_acks_without_remerge():
     disk = FakeDisk()
     a = _client(disk)

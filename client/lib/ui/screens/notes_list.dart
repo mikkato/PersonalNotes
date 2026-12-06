@@ -855,7 +855,9 @@ Future<void> moveToTrash(WidgetRef ref, NoteRow n) async {
       id: n.id,
       kind: 'note',
       envelopeB64: env,
-      openMeta: n.openMeta,
+      // v1.9.4: зеркало флага в openMeta — видно без MK, спасает
+      // undecryptable-строку от показа в основном списке («Без имени»)
+      openMeta: {...n.openMeta, 'deleted': true},
       version: n.version + 1,
       syncedVersion: n.syncedVersion,
       updatedAt: core.nowIso(),
@@ -878,7 +880,9 @@ Future<void> restoreNote(WidgetRef ref, NoteRow n) async {
       id: n.id,
       kind: 'note',
       envelopeB64: env,
-      openMeta: n.openMeta,
+      // v1.9.4: снимаем и зеркало в openMeta (иначе restore не виден
+      // undecryptable-строке)
+      openMeta: {...n.openMeta}..remove('deleted'),
       version: n.version + 1,
       syncedVersion: n.syncedVersion,
       updatedAt: core.nowIso(),

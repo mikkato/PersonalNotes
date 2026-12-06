@@ -155,6 +155,32 @@ class DiskDriftStore {
   Future<void> persist(core.DiskSyncClient c) async {
     await db.transaction(() async {
       if (!await _epochIntact()) return; // wipe happened mid-cycle — abort
+      // v1.9.4 (рой): merge-union tombstone'ов ДО записи строк. purgeLocal
+      // может влететь ПОСЛЕ hydrate этого цикла (мьютекс не берёт): его
+      // tombstone обязан пережить persist И запретить этому циклу ре-вставить
+      // уже удалённую строку снизу (иначе zombie живёт и в БД, и в пуше).
+      final strayTombs = <String, Map>{};
+      final rawTombs = await dao.metaGet('pn.tombstones');
+      if (rawTombs != null) {
+        try {
+          for (final t in (jsonDecode(rawTombs) as List).cast<Map>()) {
+            strayTombs[t['id'] as String] = Map.of(t);
+          }
+        } catch (_) {}
+      }
+      var strayUnacked = false;
+      for (final e in strayTombs.entries) {
+        final mine = c.tombstones[e.key];
+        if (mine == null) {
+          c.tombstones[e.key] = e.value;
+          strayUnacked = true;
+        } else if (((e.value['deletedAt'] as String?) ?? '')
+                .compareTo(mine['deletedAt'] as String? ?? '') >
+            0) {
+          c.tombstones[e.key] = e.value;
+          strayUnacked = true;
+        }
+      }
       // v1.7.9 (C3): rows changed AFTER hydrate (dirty=1 in DB, absent from
       // c.items) are not yet sent — deleting them would kill a new note
       // before its first PUT.
@@ -165,6 +191,9 @@ class DiskDriftStore {
         await dao.deleteItem(r.id);
       }
       for (final it in c.items.values) {
+        // mid-cycle purge: строка удалена «навсегда», а модель цикла её ещё
+        // содержит — upsert воскресил бы zombie в БД
+        if (c.tombstones.containsKey(it.id)) continue;
         await _upsert(c, it);
       }
       for (final e in c.ghosts.entries) {
@@ -187,7 +216,8 @@ class DiskDriftStore {
       await dao.metaSet(
           'pn.tombstones', jsonEncode(c.tombstones.values.toList()));
       // v1.9.3: переносим неаккнутые meta-изменения через рестарт клиента
-      if (c.metaDirty) {
+      if (c.metaDirty || strayUnacked) {
+        c.metaDirty = true; // mid-cycle purge обязан улететь в ближайшем пуше
         await dao.metaSet('pn.meta_dirty', '1');
       } else {
         await dao.metaDelete('pn.meta_dirty');

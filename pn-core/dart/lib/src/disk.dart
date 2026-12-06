@@ -434,6 +434,12 @@ class DiskSyncClient {
           // явно, item не живёт.
           tombstones[itemId] = tomb;
           _dropItem(itemId, tomb['deletedAt'] as String);
+          // RE2026 deadlock-фикс: id больше НЕ живёт на remote — иначе цикл
+          // по remote tombstones ниже посчитает item «resurrected upstream»,
+          // пропустит удалённый remote tombstone, purge снимет наш победивший
+          // tombstone по TTL, и retry-цикл pull->lost_update->pull
+          // ре-применит zombie через main-ветку (it == null -> applied).
+          remoteIds.remove(itemId);
           continue;
         }
       }

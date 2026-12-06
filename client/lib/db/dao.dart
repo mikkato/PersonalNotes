@@ -39,7 +39,10 @@ class NoteRow {
     this.undecryptable = false,
   });
 
-  bool get deleted => meta['deleted'] == true;
+  // v1.9.4 (рой): undecryptable-строка теряет meta (конверт не открывается),
+  // и удалённая «Без имени» текла в основной список. deleted дублируется в
+  // openMeta (пишется открыто moveToTrash/restoreNote) — fallback читает его.
+  bool get deleted => meta['deleted'] == true || openMeta['deleted'] == true;
   bool get pinned => openMeta['pinned'] == true || meta['pinned'] == true;
   String? get folderId => openMeta['folderOpenId'] as String?;
   List<String> get tags =>
