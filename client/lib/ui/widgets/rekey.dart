@@ -22,20 +22,29 @@ class UndecryptableBanner extends ConsumerWidget {
       color: cs.errorContainer,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        child: Row(
+        // кнопка под текстом — см. disk-banner в notes_list (тот же overflow)
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(Icons.lock_outline, size: 18, color: cs.onErrorContainer),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                'Часть заметок не читается текущим ключом',
-                style: TextStyle(fontSize: 13, color: cs.onErrorContainer),
-              ),
+            Row(
+              children: [
+                Icon(Icons.lock_outline, size: 18, color: cs.onErrorContainer),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Часть заметок не читается текущим ключом',
+                    style: TextStyle(fontSize: 13, color: cs.onErrorContainer),
+                  ),
+                ),
+              ],
             ),
-            TextButton(
-              key: const Key('rekey-open'),
-              onPressed: () => showRekeyDialog(context, ref),
-              child: const Text('Расшифровать'),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                key: const Key('rekey-open'),
+                onPressed: () => showRekeyDialog(context, ref),
+                child: const Text('Расшифровать'),
+              ),
             ),
           ],
         ),

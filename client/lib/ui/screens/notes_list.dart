@@ -139,22 +139,33 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
             color: cs.errorContainer,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Row(
+              // Кнопка ПОД текстом: в Row она съедала ширину, и на узких
+              // экранах текст столбиком раздувал баннер до 1000+ px.
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(Icons.cloud_off, size: 18, color: cs.onErrorContainer),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      userError(sync.error!),
-                      style: TextStyle(
-                          fontSize: 13, color: cs.onErrorContainer),
-                    ),
+                  Row(
+                    children: [
+                      Icon(Icons.cloud_off,
+                          size: 18, color: cs.onErrorContainer),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          userError(sync.error!),
+                          style: TextStyle(
+                              fontSize: 13, color: cs.onErrorContainer),
+                        ),
+                      ),
+                    ],
                   ),
                   if (needsToken)
-                    TextButton(
-                      key: const Key('disk-banner-fix'),
-                      onPressed: () => showDiskSettingsDialog(context, ref),
-                      child: const Text('Настроить токен'),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        key: const Key('disk-banner-fix'),
+                        onPressed: () => showDiskSettingsDialog(context, ref),
+                        child: const Text('Настроить токен'),
+                      ),
                     ),
                 ],
               ),
