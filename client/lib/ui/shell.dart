@@ -159,6 +159,19 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
         return;
       }
     }
+    // v1.9.6 «окно разблокировки» (3 мин после успешной разблокировки):
+    // возврат в свёрнутое приложение в пределах окна — MK молча поднимается
+    // из secure storage. Многозадачность (копировать/вставить) не должна
+    // стоить повторной разблокировки на каждом чихе.
+    final graceUntil = ref.read(unlockGraceUntilProvider);
+    if (graceUntil != null && DateTime.now().isBefore(graceUntil)) {
+      final ok = await session.restore();
+      if (ok) {
+        AppLog.i('lock',
+            'возврат в окне разблокировки — вход без челленджа');
+        return;
+      }
+    }
     AppLog.i('lock', 'возврат в свёрнутое приложение — нужен палец/PIN');
     ref.read(lockedProvider.notifier).state = true;
   }

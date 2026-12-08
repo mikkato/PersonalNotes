@@ -621,6 +621,9 @@ class SettingsScreen extends ConsumerWidget {
               await ref.read(daoProvider).metaDelete('biometric_unlock');
               ref.invalidate(biometricEnabledProvider);
               ref.invalidate(canBiometricUnlockProvider);
+              // v1.9.6: явная блокировка из настроек закрывает и окно
+              // разблокировки — иначе resumed молча вернул бы MK
+              ref.read(unlockGraceUntilProvider.notifier).state = null;
               ref.read(lockedProvider.notifier).state = true;
             },
           ),

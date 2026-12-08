@@ -32,6 +32,17 @@ final accountProvider = StateProvider<String?>((ref) => null);
 
 final lockedProvider = StateProvider<bool>((ref) => true);
 
+/// v1.9.6 «окно разблокировки»: до этого момента возврат из паузы НЕ
+/// требует повторной разблокировки — пользователь может переключаться
+/// между приложениями (копировать/вставлять) без постоянного ввода
+/// пароля/PIN. Ставится при каждой успешной разблокировке (пароль,
+/// биометрия, восстановление из .pnkit), длительность 3 минуты.
+/// Механика — как consumeUnlock: MK на паузе по-прежнему уходит из памяти,
+/// но на resumed в пределах окна молча поднимается из secure storage.
+final unlockGraceUntilProvider = StateProvider<DateTime?>((ref) => null);
+
+const kUnlockGrace = Duration(minutes: 3);
+
 /// Inert transport for the decryption-only DiskSyncClient in
 /// NotesNotifier.refresh() — the local DB drift is the source, no network.
 class _LocalDiskTransport implements core.DiskTransport {

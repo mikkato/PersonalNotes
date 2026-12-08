@@ -190,6 +190,65 @@ void main() {
         reason: 'return from folder picker must not open the unlock gate');
   });
 
+  // ---------- v1.9.6: окно разблокировки 3 минуты ----------
+
+  Future<ProviderContainer> _pumpShellUnlocked(
+      WidgetTester tester, DateTime? graceUntil) async {
+    SharedPreferences.setMockInitialValues({});
+    session.mkOverrideForTest(_mk);
+    await session.setMk(_mk);
+    final container = ProviderContainer(overrides: [
+      databaseProvider.overrideWithValue(db),
+      mkSessionProvider.overrideWithValue(session),
+      lockedProvider.overrideWith((ref) => false),
+      unlockGraceUntilProvider.overrideWith((ref) => graceUntil),
+    ]);
+    addTearDown(container.dispose);
+    await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(home: Scaffold(body: ShellScreen()))));
+    await tester.pump(const Duration(milliseconds: 100));
+    return container;
+  }
+
+  Future<void> _pauseResume(WidgetTester tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    expect(session.mk, isNull, reason: 'pause must drop MK regardless');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.detached);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+
+  testWidgets('grace window open: resume restores MK silently, no gate',
+      (tester) async {
+    final container = await _pumpShellUnlocked(
+        tester, DateTime.now().add(const Duration(minutes: 3)));
+    await _pauseResume(tester);
+    expect(session.mk, isNotNull,
+        reason: 'inside grace window MK must come back from secure storage');
+    expect(container.read(lockedProvider), isFalse,
+        reason: 'grace window must not open the unlock gate');
+  });
+
+  testWidgets('grace window expired: resume opens the gate as before',
+      (tester) async {
+    final container = await _pumpShellUnlocked(
+        tester, DateTime.now().subtract(const Duration(seconds: 1)));
+    await _pauseResume(tester);
+    expect(container.read(lockedProvider), isTrue,
+        reason: 'expired grace must fall back to the challenge');
+  });
+
+  testWidgets('no grace set: resume opens the gate (unchanged default)',
+      (tester) async {
+    final container = await _pumpShellUnlocked(tester, null);
+    await _pauseResume(tester);
+    expect(container.read(lockedProvider), isTrue);
+  });
+
   // ---------- ФИЧА 2c: постоянный unlock-гейт на старте ----------
 
   testWidgets('boot with email + stored MK lands on UnlockScreen (not shell)',

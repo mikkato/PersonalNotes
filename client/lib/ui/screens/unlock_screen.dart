@@ -202,6 +202,10 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
     if (!mounted) return;
     await ref.read(notesProvider.notifier).refresh();
     if (!mounted) return;
+    // v1.9.6: окно разблокировки 3 мин — переключение между приложениями
+    // (копирование/вставка) не требует повторной разблокировки.
+    ref.read(unlockGraceUntilProvider.notifier).state =
+        DateTime.now().add(kUnlockGrace);
     ref.read(lockedProvider.notifier).state = false;
     Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(builder: (_) => const ShellScreen()), (_) => false);
