@@ -27,6 +27,7 @@ import 'package:personalnotes/export/archive.dart';
 import 'package:personalnotes/main.dart';
 import 'package:personalnotes/state/providers.dart';
 import 'package:personalnotes/sync/counting_transport.dart';
+import 'package:personalnotes/storage/local_storage.dart';
 import 'package:personalnotes/sync/orchestrator.dart';
 import 'package:personalnotes/ui/shell.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -153,6 +154,40 @@ void main() {
     // = false) → возврат в свёрнутое приложение требует гейт
     expect(container.read(lockedProvider), isTrue,
         reason: 'resume without device-unlock must open the gate');
+  });
+
+  // ---------- v1.9.5: SAF-пикер не считается сворачиванием ----------
+
+  testWidgets('chooseFolder active: paused keeps MK, resume opens no gate',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    session.mkOverrideForTest(_mk);
+    await session.setMk(_mk);
+    final container = ProviderContainer(overrides: [
+      databaseProvider.overrideWithValue(db),
+      mkSessionProvider.overrideWithValue(session),
+      lockedProvider.overrideWith((ref) => false),
+    ]);
+    addTearDown(container.dispose);
+    await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(home: Scaffold(body: ShellScreen()))));
+    await tester.pump(const Duration(milliseconds: 100));
+    // имитация открытого системного пикера папки (экспорт «Выбрать папку…»)
+    LocalStorage.pickerActive = true;
+    addTearDown(() => LocalStorage.pickerActive = false);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    expect(session.mk, isNotNull,
+        reason: 'MK must survive pause while SAF picker is open');
+    // валидная машина состояний binding'а: paused → detached → resumed
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.detached);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(container.read(lockedProvider), isFalse,
+        reason: 'return from folder picker must not open the unlock gate');
   });
 
   // ---------- ФИЧА 2c: постоянный unlock-гейт на старте ----------

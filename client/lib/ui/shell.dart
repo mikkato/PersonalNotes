@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../crypto/biometric_unlock.dart';
 import '../state/providers.dart';
+import '../storage/local_storage.dart';
 import '../util/applog.dart';
 import 'screens/editor_screen.dart';
 import 'screens/folders_screen.dart';
@@ -120,6 +121,10 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
     // челлендж в момент паузы (подтверждение device-PIN вешает keyguard) —
     // не трогаем ничего, флоу разблокировки сам дойдёт до конца
     if (ref.read(biometricUnlockProvider).authInProgress) return;
+    // v1.9.5: SAF-пикер папки открыт (чужая активность поверх нас = пауза).
+    // Сброс MK выкидывал на UnlockScreen ДО записи экспорта — возвращение из
+    // системного диалога не считается «приложение сворачивали».
+    if (LocalStorage.pickerActive) return;
     // v1.7 CRITICAL: очередь observers — Shell раньше Editor, прямой lock
     // обнулял MK ДО _flushSynced редактора и правка (последние <2 с до
     // сворачивания) терялась молча. Микротask даёт синхронной части

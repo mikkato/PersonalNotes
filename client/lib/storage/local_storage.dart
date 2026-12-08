@@ -25,8 +25,15 @@ class LocalWriteError implements Exception {
 class LocalStorage {
   static const channel = MethodChannel('pn/device');
 
+  /// v1.9.5: системный выбор папки (SAF) открыт — Shell НЕ должен ронять MK
+  /// на паузе. Возврат из пикера — это не «приложение сворачивали»: сброс MK
+  /// выкидывал юзера на UnlockScreen (pushAndRemoveUntil убивал ExportScreen)
+  /// и экспорт не записывался.
+  static bool pickerActive = false;
+
   /// Вызвать системный выбор папки. null = пользователь отменил.
   Future<String?> chooseFolder() async {
+    pickerActive = true;
     try {
       final r = await channel.invokeMethod<String>('chooseFolder');
       AppLog.i('storage',
@@ -35,6 +42,8 @@ class LocalStorage {
     } on PlatformException catch (e) {
       AppLog.e('storage', 'chooseFolder: ${e.message}');
       rethrow;
+    } finally {
+      pickerActive = false;
     }
   }
 
