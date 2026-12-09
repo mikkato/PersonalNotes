@@ -264,19 +264,28 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
             : null,
       ));
     }
+    // v1.9.22: альбомный телефон (ширина > высоты) — rail только с
+    // пиктограммами: подписи под иконками на ~360px высоты ломаются
+    // на переносы. Планшет в обоих режимах — подписи как раньше.
+    final _sz = MediaQuery.sizeOf(context);
+    final landscapePhone = _sz.width > _sz.height && _sz.shortestSide < 600;
+    final showLabels = !landscapePhone && _sz.width < 900;
     return _scoped(Scaffold(
       body: Row(
         children: [
-          // v1.9.20: ширина rail = самый длинный пункт + пара символов
+          // v1.9.20: ширина rail = самый длинный пункт + пара символов;
+          // v1.9.22: в landscape — компактная ширина под иконки
           SizedBox(
-            width: _railWidth(context),
+            width: landscapePhone
+                ? 72.0
+                : _railWidth(context, withLabels: _sz.width < 900),
             child: NavigationRail(
             selectedIndex: _rail,
             onDestinationSelected: (i) => setState(() => _rail = i),
-            extended: MediaQuery.sizeOf(context).width >= 900,
-            labelType: MediaQuery.sizeOf(context).width >= 900
-                ? NavigationRailLabelType.none
-                : NavigationRailLabelType.all,
+            extended: _sz.width >= 900,
+            labelType: showLabels
+                ? NavigationRailLabelType.all
+                : NavigationRailLabelType.none,
             destinations: const [
               NavigationRailDestination(
                   icon: Icon(Icons.edit_note), label: Text('Заметки')),
@@ -356,7 +365,9 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
       );
 
   /// v1.9.20: ширина rail по самому длинному пункту + пара символов.
-  double _railWidth(BuildContext context) {
+  /// v1.9.22: без подписей (extended/landscape) — компактно, под иконки.
+  double _railWidth(BuildContext context, {bool withLabels = true}) {
+    if (!withLabels) return 80.0;
     const labels = ['Заметки', 'Корзина', 'Теги', 'Папки', 'Настройки'];
     final ts = Theme.of(context).textTheme.labelMedium ??
         const TextStyle(fontSize: 12);
