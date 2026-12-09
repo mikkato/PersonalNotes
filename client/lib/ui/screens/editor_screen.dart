@@ -588,11 +588,21 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
       return;
     }
     if (inserted == null || !mounted) return;
-    // диктовка вставляется СТРОГО в каретку, без перевода строки:
-    // серии нажатий PTT продолжают текущую строку (перенос \n из
-    // LLM-вставки сюжета «абзацем» здесь давал новую строку каждый раз)
+    // КАЖДЫЙ сеанс диктовки вставляется отдельной строкой (требование
+    // пользователя). Каретка задаёт место вставки; переводы строки
+    // добавляются только там, где их не хватает, а каретка уходит в
+    // конец блока — следующий сеанс откроет ещё одну новую строку.
     final ctl = _ctl;
-    ctl.replaceSelection(inserted);
+    final current = ctl.text;
+    final caret = ctl.selection.end.offset.clamp(0, current.length);
+    final before = current.substring(0, caret);
+    final after = current.substring(caret);
+    final lead = (before.isEmpty || before.endsWith('\n')) ? '' : '\n';
+    final trail = (after.isEmpty || after.startsWith('\n')) ? '' : '\n';
+    ctl.text = '$before$lead$inserted$trail$after';
+    final caretNew = before.length + lead.length + inserted.length;
+    ctl.selection = ctl.selection.copyWith(
+        baseOffset: caretNew, extentOffset: caretNew);
     _onChanged('');
     _snack(correctionWarning ?? 'Диктовка вставлена');
   }

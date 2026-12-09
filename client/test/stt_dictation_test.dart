@@ -240,8 +240,8 @@ void main() {
   });
 
 
-  testWidgets('регресс v1.9.10: серии PTT вставляют текст в каретку без '
-      'перевода строки', (tester) async {
+  testWidgets('каждый сеанс PTT вставляется с новой строки (v1.9.10)',
+      (tester) async {
     SharedPreferences.setMockInitialValues({'stt.enabled': true});
     mockSpeechChannel(tester, transcribed: 'привет мир');
     final nid = await seedNote('исходник');
@@ -249,7 +249,7 @@ void main() {
     await tester.pumpAndSettle();
     final ctl =
         tester.widget<CodeEditor>(find.byType(CodeEditor)).controller!;
-    // каретка в конец (atEnd) — раньше сюда вставлялось '\n'+текст
+    // каретка в конец текста
     ctl.selection = ctl.selection.copyWith(
         baseOffset: ctl.text.length, extentOffset: ctl.text.length);
     for (var round = 0; round < 2; round++) {
@@ -259,8 +259,8 @@ void main() {
       await gesture.up();
       await tester.pumpAndSettle();
     }
-    expect(ctl.text, 'исходникпривет мирпривет мир');
-    expect(ctl.text.contains('\n'), isFalse);
+    // каждый сеанс — отдельная строка: «исходник\nпривет мир\nпривет мир»
+    expect(ctl.text, 'исходник\nпривет мир\nпривет мир');
   });
 
 }
