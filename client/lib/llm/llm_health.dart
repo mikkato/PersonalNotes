@@ -13,6 +13,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../state/providers.dart';
 import '../util/applog.dart';
+import 'llm_client.dart';
 import 'llm_settings.dart';
 
 class LlmHealth {
@@ -107,6 +108,19 @@ class LlmHealthNotifier extends StateNotifier<LlmHealth> {
           checkedAt: now,
           reason: ok ? null : 'ИИ не отвечает — проверьте эндпоинт и ключ');
       AppLog.i('llm', 'health-check: ok=$ok');
+    } on LlmError catch (e) {
+      AppLog.i('llm', 'health-check ошибка: $e');
+      final now = DateTime.now();
+      _lastCheck = now;
+      state = LlmHealth(ok: false, checkedAt: now, reason: switch (e.kind) {
+        'auth' => 'Ключ отклонён (401) — проверьте эндпоинт и ключ',
+        'rate' => 'Лимит запросов (429)',
+        'timeout' => 'Эндпоинт не ответил за 15 с',
+        'offline' => 'Нет связи с эндпоинтом',
+        'http' => 'Эндпоинт отвечает ${e.status ?? ''}, но не как OpenAI — '
+            'проверьте URL (обычно нужен /v1)',
+        _ => 'ИИ недоступен: ${e.kind}',
+      });
     } catch (e) {
       AppLog.i('llm', 'health-check исключение: $e');
       final now = DateTime.now();

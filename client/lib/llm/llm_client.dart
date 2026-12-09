@@ -42,6 +42,16 @@ class LlmClient {
   final Dio _dio;
   LlmClient({Dio? dio}) : _dio = dio ?? Dio();
 
+  /// v1.9.17: LiteLLM-подобные провайдеры отдают OpenAI-API только под
+  /// /v1. Юзер вводит base как с /v1, так и без — при 404 на первом
+  /// варианте повторяем со вторым (иначе «валидный ключ не срабатывает»:
+  /// запрос уходит на 404-маршрут nginx, не доходя до авторизации).
+  static List<String> baseCandidates(String baseUrl) {
+    final base = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (base.endsWith('/v1')) return [base, base.substring(0, base.length - 3)];
+    return [base, '$base/v1'];
+  }
+
   Future<LlmReply> send(
       {required String baseUrl,
       required String apiKey,
@@ -50,7 +60,6 @@ class LlmClient {
       String? system,
       int? maxTokens,
       double? temperature}) async {
-    final base = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
     final body = {
       'model': model,
       'messages': [
@@ -60,25 +69,35 @@ class LlmClient {
       ],
       'stream': false,
     };
+    final options = Options(
+      headers: {
+        'Authorization': 'Bearer $apiKey',
+        'Content-Type': 'application/json',
+      },
+      sendTimeout: const Duration(seconds: 15),
+      receiveTimeout: const Duration(seconds: 120),
+      validateStatus: (s) => s != null && s < 400,
+    );
     try {
-      final r = await _dio.post<dynamic>(
-        '$base/chat/completions',
-        data: {
-          ...body,
-          if (maxTokens != null) 'max_tokens': maxTokens,
-          if (temperature != null) 'temperature': temperature,
-        },
-        options: Options(
-          headers: {
-            'Authorization': 'Bearer $apiKey',
-            'Content-Type': 'application/json',
-          },
-          sendTimeout: const Duration(seconds: 15),
-          receiveTimeout: const Duration(seconds: 120),
-          validateStatus: (s) => s != null && s < 400,
-        ),
-      );
-      dynamic data = r.data;
+      dynamic data;
+      for (final b in baseCandidates(baseUrl)) {
+        try {
+          final r = await _dio.post<dynamic>('$b/chat/completions',
+              data: {
+                ...body,
+                if (maxTokens != null) 'max_tokens': maxTokens,
+                if (temperature != null) 'temperature': temperature,
+              },
+              options: options);
+          data = r.data;
+          break;
+        } on DioException catch (e) {
+          // 404 — пробуем другой префикс (/v1 vs без); остальное — наружу
+          if (e.response?.statusCode == 404) continue;
+          throw _mapDio(e);
+        }
+      }
+      if (data == null) throw const LlmError('http', 404);
       if (data is String) {
         try {
           data = jsonDecode(data);
@@ -93,7 +112,7 @@ class LlmClient {
           ? null
           : ((choices.first as Map)['message'] as Map?)?['content'];
       if (content is! String || content.trim().isEmpty) {
-        AppLog.i('llm', 'ответ без текста (status ${r.statusCode})');
+        AppLog.i('llm', 'ответ без текста');
         throw const LlmError('empty');
       }
       final usage = (json['usage'] as Map?) ?? const {};
@@ -219,17 +238,26 @@ class LlmClient {
   /// UI позволит ввести модель вручную.
   Future<List<String>> listModels(
       {required String baseUrl, required String apiKey}) async {
-    final base = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    try {
-      final r = await _dio.get<dynamic>(
-        '$base/models',
-        options: Options(
-          headers: {'Authorization': 'Bearer $apiKey'},
-          receiveTimeout: const Duration(seconds: 15),
-          validateStatus: (s) => s != null && s < 400,
-        ),
-      );
-      dynamic data = r.data;
+    dynamic data;
+    for (final base in baseCandidates(baseUrl)) {
+      try {
+        final r = await _dio.get<dynamic>(
+          '$base/models',
+          options: Options(
+            headers: {'Authorization': 'Bearer $apiKey'},
+            receiveTimeout: const Duration(seconds: 15),
+            validateStatus: (s) => s != null && s < 400,
+          ),
+        );
+        data = r.data;
+        break;
+      } on DioException catch (e) {
+        if (e.response?.statusCode == 404) continue;
+        throw _mapDio(e);
+      }
+    }
+    if (data == null) throw const LlmError('http', 404); // ни один префикс
+    {
       if (data is String) {
         try {
           data = jsonDecode(data);
@@ -237,7 +265,7 @@ class LlmClient {
           return const [];
         }
       }
-      if (data is! Map) return const [];
+      if (data == null || data is! Map) return const [];
       final items = data['data'] ?? data['models'];
       if (items is! List) return const [];
       final ids = items
@@ -247,8 +275,6 @@ class LlmClient {
           .toList()
         ..sort();
       return ids;
-    } on DioException catch (e) {
-      throw _mapDio(e);
     }
   }
 
