@@ -13,9 +13,12 @@ import 'package:re_highlight/styles/atom-one-dark.dart';
 import 'package:re_highlight/styles/atom-one-light.dart';
 
 import '../../db/dao.dart';
+import '../../llm/llm_settings.dart';
+import '../../speech/stt.dart';
 import '../../state/providers.dart';
 import '../../sync/orchestrator.dart';
 import '../../strings.dart';
+import '../../util/applog.dart';
 import '../../util/note_format.dart';
 import '../widgets/tag_chips.dart';
 import '../llm_actions.dart';
@@ -67,7 +70,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     _ctl = CodeLineEditingController();
     WidgetsBinding.instance.addObserver(this);
     _orch = ref.read(orchestratorProvider);
+    _sttService = ref.read(speechServiceProvider);
     _load();
+    _initStt();
   }
 
   Future<void> _load() async {
@@ -190,13 +195,26 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
   void dispose() {
     saveHint.dispose();
     _saveHintTimer?.cancel();
+    _sttAmpTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _ctl.removeListener(_markDirty);
     _debounce?.cancel();
+    // запись не должна пережить экран (нативный трекер живёт в Activity)
+    _disposeStt();
     // MAJOR-1: back-navigation < 2s after typing must still persist the text
     _flushSynced();
     _ctl.dispose();
     super.dispose();
+  }
+
+  void _disposeStt() {
+    final svc = _sttService;
+    if (svc == null) return;
+    if (_sttRecording) {
+      // ref мёртв в dispose — только прямой вызов канала без ref
+      svc.recordCancel().catchError((_) {});
+    }
+    _sttRecording = false;
   }
 
   @override
@@ -372,7 +390,19 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
             // brief §2.6 FROZEN: markdown toolbar rides above the IME via
             // AnimatedPadding(viewInsets.bottom), 48dp row of 40dp icons.
             // v1.4: toolbar only in the editing mode (view = clean screen).
-            if (_editing && !_preview)
+            if (_editing && !_preview) ...[
+              if (_sttVisible)
+                _DictationBar(
+                  recording: _sttRecording,
+                  busy: _sttBusy,
+                  amplitude: _sttAmp,
+                  onPressStart: _sttPressStart,
+                  onPressEnd: _sttPressEnd,
+                  onCancel: () => setState(() {
+                    _sttVisible = false;
+                    _sttCancel();
+                  }),
+                ),
               _MarkdownToolbar(
                 onWrap: (mark) => _applyMark(mark),
                 onHeading: _heading,
@@ -380,7 +410,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                 onList: () => _insertPrefix('- '),
                 onCheck: () => _insertPrefix('- [ ] '),
                 onPaste: _pasteClipboard,
+                onDictate: _sttAvailable ? _sttToggleBar : null,
               ),
+            ],
           ],
         ),
       ),
@@ -407,6 +439,152 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
   }
 
   bool _llmBusy = false;
+
+  // ---------- v1.9.7: диктовка (push-to-talk, локальный STT) ----------
+
+  /// доступна ли диктовка: тумблер в настройках + Android + установленная модель
+  bool _sttAvailable = false;
+  String? _sttModelId;
+  SpeechService? _sttService;
+
+  /// оверлей диктовки показан / идёт запись / идёт расшифровка
+  bool _sttVisible = false;
+  bool _sttRecording = false;
+  bool _sttBusy = false;
+  double _sttAmp = 0;
+  Timer? _sttAmpTimer;
+  static const _dictationHint =
+      'Держите кнопку микрофона и говорите — отпустите, чтобы вставить текст';
+
+  /// состояние для тулбара: есть ли установленная модель
+  Future<void> _initStt() async {
+    final notifier = ref.read(sttSettingsProvider.notifier);
+    await notifier.loaded;
+    if (!ref.read(sttSettingsProvider).enabled) return;
+    final id = await selectedInstalledModel(
+        _sttService!, ref.read(sttSettingsProvider).modelId);
+    if (id == null || !mounted) return;
+    setState(() {
+      _sttAvailable = true;
+      _sttModelId = id;
+    });
+  }
+
+  void _snack(String text) {
+    if (!mounted) return;
+    final m = ScaffoldMessenger.of(context);
+    m.clearSnackBars();
+    m.showSnackBar(SnackBar(
+        key: const Key('stt-hint-snackbar'),
+        content: Text(text),
+        duration: const Duration(seconds: 3)));
+  }
+
+  /// тап по микрофону тулбара — показать строку диктовки
+  void _sttToggleBar() => setState(() {
+        _sttVisible = !_sttVisible;
+        if (!_sttVisible) _sttCancel();
+      });
+
+  Future<void> _sttPressStart() async {
+    if (_sttRecording || _sttBusy) return;
+    try {
+      await ref.read(speechServiceProvider).recordStart();
+    } catch (e) {
+      setState(() => _sttVisible = false);
+      _snack('Микрофон не открылся: $e');
+      return;
+    }
+    HapticFeedback.lightImpact();
+    setState(() => _sttRecording = true);
+    _sttAmpTimer = Timer.periodic(const Duration(milliseconds: 120), (t) async {
+      if (!mounted || !_sttRecording) {
+        t.cancel();
+        return;
+      }
+      try {
+        final a = await ref.read(speechServiceProvider).amplitude();
+        if (mounted) setState(() => _sttAmp = a);
+      } catch (_) {
+        t.cancel();
+      }
+    });
+  }
+
+  Future<void> _sttPressEnd() async {
+    if (!_sttRecording) return;
+    _sttAmpTimer?.cancel();
+    HapticFeedback.lightImpact();
+    setState(() {
+      _sttRecording = false;
+      _sttAmp = 0;
+      _sttBusy = true;
+    });
+    String? inserted;
+    String? error;
+    try {
+      final stop = await ref.read(speechServiceProvider).recordStop();
+      if (stop == null) {
+        error = 'Слишком коротко — скажите подлиннее';
+      } else {
+        final id = _sttModelId;
+        if (id == null) throw StateError('модель не выбрана');
+        var text = await ref
+            .read(speechServiceProvider)
+            .transcribe(stop['path'] as String, id);
+        // LLM-коррекция ошибок распознавания (если включена и ИИ настроен)
+        final stt = ref.read(sttSettingsProvider);
+        final llm = ref.read(llmSettingsProvider);
+        if (stt.correctWithLlm && llm.configured && text.trim().isNotEmpty) {
+          final apiKey = await ref.read(llmSettingsProvider.notifier).apiKey();
+          if (apiKey != null && apiKey.isNotEmpty) {
+            text = await correctDictation(
+                llm.baseUrl, apiKey, llm.model, text);
+          }
+        }
+        if (text.trim().isEmpty) {
+          error = 'Речь не распознана';
+        } else {
+          inserted = text.trim();
+        }
+      }
+    } catch (e) {
+      AppLog.e('stt', 'dictation failed: $e');
+      error = e is StateError ? e.message : 'Распознавание не удалось';
+    } finally {
+      if (mounted) setState(() => _sttBusy = false);
+    }
+    if (error != null) {
+      _snack(error);
+      return;
+    }
+    if (inserted == null || !mounted) return;
+    // вставка по образцу _runLlm: каретка в конце/пусто — дописать в конец,
+    // иначе — вставить на место каретки. Путь контроллера → дебаунс-сейв.
+    final ctl = _ctl;
+    final current = ctl.text;
+    final caret = ctl.selection.end.offset;
+    final atEnd = current.isEmpty || caret >= current.length;
+    if (atEnd) {
+      final tail = current.isEmpty || current.endsWith('\n') ? '' : '\n';
+      ctl.text = '$current$tail$inserted';
+    } else {
+      ctl.replaceSelection(inserted);
+    }
+    _onChanged('');
+    setState(() => _sttVisible = false);
+    _snack('Диктовка вставлена');
+  }
+
+  void _sttCancel() {
+    if (_sttRecording) {
+      _sttAmpTimer?.cancel();
+      unawaited(ref.read(speechServiceProvider).recordCancel()
+          .catchError((_) {}));
+    }
+    _sttRecording = false;
+    _sttAmp = 0;
+  }
 
   /// v1.7.3: ИИ-ассистент. Снимок текста до запроса; если за время запроса
   /// пользователь что-то напечатал — предложение не подменяет ввод, а
@@ -585,6 +763,7 @@ class _MarkdownToolbar extends StatelessWidget {
   final VoidCallback onList;
   final VoidCallback onCheck;
   final VoidCallback? onPaste;
+  final VoidCallback? onDictate;
   const _MarkdownToolbar({
     required this.onWrap,
     required this.onHeading,
@@ -592,6 +771,7 @@ class _MarkdownToolbar extends StatelessWidget {
     required this.onList,
     required this.onCheck,
     this.onPaste,
+    this.onDictate,
   });
 
   @override
@@ -624,6 +804,8 @@ class _MarkdownToolbar extends StatelessWidget {
                 _btn(Icons.checklist, 'Чек-лист', onCheck, cs),
                 if (onPaste != null)
                   _btn(Icons.content_paste, 'Вставить', onPaste!, cs),
+                if (onDictate != null)
+                  _btn(Icons.mic_none, 'Диктовка', onDictate!, cs),
               ],
             ),
           ),
@@ -641,6 +823,114 @@ class _MarkdownToolbar extends StatelessWidget {
         HapticFeedback.selectionClick();
         onTap();
       },
+    );
+  }
+}
+
+/// v1.9.7: строка push-to-talk диктовки (механика VoiceInput/hold из
+/// Fieldpilot): держи кнопку — идёт запись, отпусти — текст в заметку.
+/// Короткий тап (отпустил раньше старта) — отмена. Отмена — крестиком.
+class _DictationBar extends StatefulWidget {
+  final bool recording;
+  final bool busy;
+  final double amplitude;
+  final Future<void> Function() onPressStart;
+  final Future<void> Function() onPressEnd;
+  final VoidCallback onCancel;
+  const _DictationBar({
+    this.recording = false,
+    this.busy = false,
+    required this.amplitude,
+    required this.onPressStart,
+    required this.onPressEnd,
+    required this.onCancel,
+  });
+
+  @override
+  State<_DictationBar> createState() => _DictationBarState();
+}
+
+class _DictationBarState extends State<_DictationBar> {
+  bool _held = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    // amplitude -> визуальный радиус пульсации
+    final scale = 1.0 + (widget.amplitude.clamp(0.0, 1.0)) * 0.6;
+    return Container(
+      key: const Key('stt-bar'),
+      color: cs.surfaceContainerHighest,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Row(
+        children: [
+          IconButton(
+            key: const Key('stt-cancel'),
+            icon: const Icon(Icons.close),
+            tooltip: 'Отмена',
+            onPressed: widget.busy ? null : widget.onCancel,
+          ),
+          Expanded(
+            child: Text(
+              widget.busy
+                  ? 'Распознавание…'
+                  : _held || widget.recording
+                      ? 'Говорите… (держите кнопку)'
+                      : 'Держите кнопку и говорите',
+              key: const Key('stt-status'),
+              style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (widget.busy)
+            const SizedBox(
+                width: 28, height: 28,
+                child: CircularProgressIndicator(strokeWidth: 2.5))
+          else
+            Semantics(
+              button: true,
+              label: 'Микрофон',
+              child: GestureDetector(
+                key: const Key('stt-mic'),
+                onLongPressStart: (_) {
+                  _held = true;
+                  setState(() {});
+                  widget.onPressStart();
+                },
+                onLongPressEnd: (_) {
+                  if (!_held) return;
+                  _held = false;
+                  widget.onPressEnd();
+                  setState(() {});
+                },
+                // короткий тап — тоже старт+стоп (даёт «слишком коротко»)
+                onTap: () async {
+                  await widget.onPressStart();
+                  await widget.onPressEnd();
+                },
+                child: AnimatedScale(
+                  duration: const Duration(milliseconds: 120),
+                  scale: _held ? scale : 1.0,
+                  child: Container(
+                    width: 48,
+                    height: 48,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: _held ? cs.error : cs.primaryContainer,
+                    ),
+                    child: Icon(
+                      _held ? Icons.mic : Icons.mic_none,
+                      color: _held
+                          ? cs.onError
+                          : cs.onPrimaryContainer,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

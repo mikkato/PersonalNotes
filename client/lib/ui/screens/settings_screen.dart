@@ -9,6 +9,8 @@ import '../../export/archive.dart';
 import '../../state/providers.dart';
 import '../../sync/counting_transport.dart';
 import '../../sync/orchestrator.dart';
+import '../../speech/stt.dart';
+import '../../speech/stt_settings_screen.dart';
 import '../../storage/local_storage.dart';
 import '../../util/applog.dart';
 import '../user_error.dart';
@@ -276,6 +278,19 @@ class SettingsScreen extends ConsumerWidget {
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.of(context).push(MaterialPageRoute(
                 builder: (_) => const LlmEndpointScreen())),
+          ),
+          const Divider(),
+          // v1.9.7: диктовка (локальный STT, push-to-talk)
+          ListTile(
+            key: const Key('settings-stt'),
+            leading: const Icon(Icons.mic_off_outlined),
+            title: const Text('Диктовка'),
+            subtitle: Text(ref.watch(sttSettingsProvider).enabled
+                ? 'вкл — микрофон в редакторе заметок'
+                : 'выкл — распознавание речи на устройстве'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => const SttSettingsScreen())),
           ),
           const Divider(),
           ListTile(

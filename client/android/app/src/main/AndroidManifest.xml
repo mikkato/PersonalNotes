@@ -3,6 +3,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- v1.7.5: установка APK-обновления изнутри приложения -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <!-- v1.9.7: диктовка (push-to-talk, локальный STT sherpa-onnx) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <application
         android:label="PNote"
         android:name="${applicationName}"

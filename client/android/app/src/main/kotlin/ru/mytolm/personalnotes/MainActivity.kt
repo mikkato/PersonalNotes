@@ -41,8 +41,27 @@ class MainActivity : FlutterFragmentActivity() {
     @Volatile private var deviceWasLocked = false
 
     // ---- v1.8.0 «Хранить локально» ----
-    private companion object { const val REQ_PICK_FOLDER = 41 }
+    private companion object { const val REQ_PICK_FOLDER = 41; const val REQ_MIC = 42 }
     private var pendingFolderResult: MethodChannel.Result? = null
+
+    // ---- v1.9.7: диктовка ----
+    private var speech: ru.mytolm.personalnotes.speech.SpeechEngine? = null
+    private var speechChannel: MethodChannel? = null
+    private var pendingMicResult: MethodChannel.Result? = null
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>,
+        grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_MIC) {
+            val res = pendingMicResult
+            pendingMicResult = null
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            res?.success(granted)
+        }
+    }
 
     /// Человекочитаемое имя папки + живой ли persistable-грант.
     private fun folderInfo(uri: String?): Map<String, Any?> {
@@ -114,6 +133,78 @@ class MainActivity : FlutterFragmentActivity() {
     override fun configureFlutterEngine(
         flutterEngine: io.flutter.embedding.engine.FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // ---- v1.9.7: диктовка (push-to-talk + локальный STT sherpa-onnx) ----
+        speech = ru.mytolm.personalnotes.speech.SpeechEngine(
+            filesDir = filesDir,
+            toDart = { method, args ->
+                // события прогресса установки — на канал pn/speech
+                speechChannel?.invokeMethod(method, args)
+            },
+        )
+        speechChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger, "pn/speech")
+        speechChannel!!
+            .setMethodCallHandler { call, result ->
+                val eng = speech
+                when (call.method) {
+                    "micPermission" -> {
+                        val granted = checkSelfPermission(
+                            android.Manifest.permission.RECORD_AUDIO
+                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            result.success(true)
+                        } else {
+                            pendingMicResult = result
+                            requestPermissions(
+                                arrayOf(android.Manifest.permission.RECORD_AUDIO),
+                                REQ_MIC)
+                        }
+                    }
+                    "models" -> result.success(eng?.modelStatus())
+                    "installModel" -> {
+                        eng?.install(call.argument<String>("id") ?: "")
+                        result.success(true)
+                    }
+                    "cancelInstall" -> { eng?.cancelInstall(); result.success(true) }
+                    "deleteModel" -> {
+                        eng?.deleteModel(call.argument<String>("id") ?: "")
+                        result.success(true)
+                    }
+                    "recordStart" -> {
+                        if (checkSelfPermission(
+                                android.Manifest.permission.RECORD_AUDIO
+                            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                        ) {
+                            result.error("no_permission",
+                                "Нет разрешения на микрофон", null)
+                            return@setMethodCallHandler
+                        }
+                        result.success(eng?.recordStart(cacheDir))
+                    }
+                    "recordStop" -> result.success(eng?.recordStop())
+                    "recordCancel" -> { eng?.recordCancel(); result.success(true) }
+                    "amplitude" -> result.success(eng?.amplitude() ?: 0f)
+                    "transcribe" -> {
+                        val path = call.argument<String>("path") ?: ""
+                        val id = call.argument<String>("modelId") ?: ""
+                        eng?.transcribe(path, id,
+                            onSuccess = { text ->
+                                runOnUiThread {
+                                    try { result.success(mapOf("text" to text)) }
+                                    catch (_: Exception) {}
+                                }
+                            },
+                            onError = { err ->
+                                runOnUiThread {
+                                    try { result.error("stt", err, null) }
+                                    catch (_: Exception) {}
+                                }
+                            })
+                            ?: result.error("closed", "движок закрыт", null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pn/device")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -344,6 +435,14 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        // висящий запрос микрофона — как и с папкой: не вешаем Dart
+        pendingMicResult?.let {
+            pendingMicResult = null
+            try { it.error("cancelled", "Запрос прерван", null) }
+            catch (_: Exception) {}
+        }
+        speech?.dispose()
+        speech = null
         // выбор папки прерван уничтожением активности — иначе Dart ждёт
         // ответ MethodChannel вечно (зависший «Выбор папки…»)
         pendingFolderResult?.let {
