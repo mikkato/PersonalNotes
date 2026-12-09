@@ -23,6 +23,12 @@ android {
                 storePassword = keystoreProps.getProperty("storePassword")
                 keyAlias = keystoreProps.getProperty("keyAlias")
                 keyPassword = keystoreProps.getProperty("keyPassword")
+                // AOSP 12 / HarmonyOS 4.3 (Huawei): штатный установщик и
+                // файловые менеджеры EMUI проверяют и v1 (JAR)-подпись тоже.
+                // Без v1 установка «из файлов» может отказать как битой сборке.
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
