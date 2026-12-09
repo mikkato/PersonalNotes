@@ -315,7 +315,13 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
             ),
           ),
           const VerticalDivider(width: 1),
-          SizedBox(width: 300, child: body),
+          // v1.9.17: «Настройки» — широкий средний столбец: у тайлов длинные
+          // заголовки/подзаголовки, на 300px они ломятся в кривые переносы.
+          SizedBox(
+              width: _rail == 4
+                  ? (MediaQuery.sizeOf(context).width >= 1000 ? 430.0 : 380.0)
+                  : 300.0,
+              child: body),
           const VerticalDivider(width: 1),
           Expanded(
             child: _rail == 0 && _selectedId != null

@@ -183,17 +183,26 @@ class _LlmEndpointScreenState extends ConsumerState<LlmEndpointScreen> {
     } on LlmError catch (e) {
       ok = false;
       msg = switch (e.kind) {
-        'auth' => 'Ключ отклонён (401)',
+        'auth' => 'Ключ отклонён (${e.status ?? 401}) — проверьте ключ и эндпоинт',
         'rate' => 'Лимит запросов (429)',
         'timeout' => 'Таймаут',
         'offline' => 'Нет связи с эндпоинтом',
-        _ => userError('llm:${e.kind}${e.status ?? ''}'),
+        'http' => e.status == 404
+            ? 'Адрес не найден (404): проверьте URL. Полный адрес обычно '
+                'https://хост[:порт]/v1'
+            : 'Эндпоинт ответил ошибкой HTTP ${e.status ?? '?'}',
+        'server' => 'Серверная ошибка эндпоинта (${e.status ?? 500})',
+        'badjson' => 'Эндпоинт ответил не-JSON — проверьте URL',
+        'empty' => 'Связь есть, модель ответила пусто',
+        _ => 'Сбой связи с эндпоинтом (${e.kind}${e.status ?? ''})',
       };
     } catch (e) {
       AppLog.e('llm', e);
       ok = false;
       msg = 'Ошибка проверки';
     }
+    AppLog.i('llm',
+        'тест эндпоинта: ok=$ok host=${Uri.tryParse(_url.text.trim())?.host ?? '?'} порт=${Uri.tryParse(_url.text.trim())?.port ?? 443}');
     if (!mounted) return;
     if (gen != _checkGen) {
       // URL/ключ правили пока шёл запрос — результат не применяем
