@@ -673,9 +673,13 @@ class SettingsScreen extends ConsumerWidget {
 
 // ---------------- v1.9.12: импорт произвольного файла -----------------
 
-/// Импорт JSON/TXT/MD: сначала LLM (разбивает на заметки по смыслу), при
-/// недоступности ИИ — встроенный офлайн-шаблонизатор. На время разбора —
-/// модальный оверлей с прогрессом; по итогам — импорт и снэкбар.
+/// Импорт JSON/TXT/MD. Структурированный JSON (SimpleNote, массив записей)
+/// разбирается детерминированным шаблонизатором — мгновенно и без риска
+/// исказить текст. Произвольный TXT/MD прогоняется через ИИ, но модель
+/// получает ТОЛЬКО номера строк и возвращает ТОЛЬКО границы заметок — тела
+/// вырезаются из оригинала локально. Контекст модели определяется запросом
+/// к /model/info (максимум, который она допускает). Оверлей показывает
+/// честный прогресс-бар. Без ИИ — шаблонизатор для всех форматов.
 Future<void> _importAnyFile(BuildContext context, WidgetRef ref) async {
   final result = await LocalStorage.duringForeignActivity(
       () => FilePicker.platform.pickFiles(
@@ -709,55 +713,92 @@ Future<void> _importAnyFile(BuildContext context, WidgetRef ref) async {
   }
   final filename = picked!.name;
 
-  final llm = ref.read(llmClientProvider);
-  final settings = ref.read(llmSettingsProvider);
   final status = ValueNotifier<String>('Готовлю файл…');
+  final frac = ValueNotifier<double?>(0);
   ImportOutcome? outcome;
   String? failure;
 
   Future<void> run() async {
     try {
+      // 1) структурированный JSON — шаблонизатор, ИИ не нужен
+      List<ImportNoteDraft>? structured;
+      final looksJson = filename.toLowerCase().endsWith('.json') ||
+          raw.trimLeft().startsWith('{') ||
+          raw.trimLeft().startsWith('[');
+      if (looksJson) {
+        frac.value = 0.2;
+        try {
+          structured = fromJson(raw);
+        } catch (_) {
+          structured = null;
+        }
+      }
+      if (structured != null && structured.isNotEmpty) {
+        frac.value = 1;
+        outcome = ImportOutcome(draftsToRecords(structured), 'template');
+        return;
+      }
+      // 2) произвольный текст — ИИ-скрипт разбиения по границам строк
+      final llm = ref.read(llmClientProvider);
+      final settings = ref.read(llmSettingsProvider);
+      String? fallbackReason;
       if (llm != null && settings.configured) {
         try {
           final apiKey =
               await ref.read(llmSettingsProvider.notifier).apiKey() ?? '';
-          status.value = 'ИИ разбирает файл…';
-          outcome = await importViaLlm(
-            raw: raw,
-            onProgress: (s) => status.value = s,
+          status.value = 'Узнаю лимит контекста модели…';
+          frac.value = 0.05;
+          final ctx = await llm.discoverContext(
+              baseUrl: settings.baseUrl,
+              apiKey: apiKey,
+              model: settings.model);
+          final budget = budgetFromContext(
+              maxInputTokens: ctx.maxInput, maxOutputTokens: ctx.maxOutput);
+          final drafts = await splitViaLlm(
+            text: raw,
+            budgetChars: budget,
+            onProgress: (f, stage) {
+              frac.value = 0.05 + 0.9 * f;
+              status.value = stage;
+            },
             llm: (chunk) async {
               final reply = await llm.send(
                   baseUrl: settings.baseUrl,
                   apiKey: apiKey,
                   model: settings.model,
-                  system: llmSystemPrompt,
+                  system: boundarySystemPrompt,
+                  temperature: 0,
+                  maxTokens: 2000,
                   messages: [
                     {'role': 'user', 'content': chunk}
                   ]);
-              return reply.text;
+              return (text: reply.text, finish: reply.finishReason);
             },
           );
+          frac.value = 1;
+          outcome = ImportOutcome(draftsToRecords(drafts), 'llm');
+          return;
         } on LlmError catch (e) {
           AppLog.i('import', 'LLM недоступен, шаблонизатор: $e');
-          status.value = 'ИИ недоступен — разбираю встроенным шаблоном…';
-          outcome = ImportOutcome(
-              draftsToRecords(templateize(filename, raw)),
-              'template',
-              'ИИ недоступен (${e.kind}) — файл разобран встроенным шаблоном');
+          fallbackReason = 'ИИ недоступен (${e.kind})';
         } catch (e) {
           AppLog.e('import', e);
-          status.value = 'ИИ не смог разобрать файл — встроенный шаблон…';
-          outcome = ImportOutcome(draftsToRecords(templateize(filename, raw)),
-              'template', 'ИИ не смог разобрать файл, применён встроенный шаблон');
+          fallbackReason = 'ИИ не смог разобрать файл';
         }
       } else {
-        status.value = 'Разбираю файл офлайн…';
-        outcome = ImportOutcome(draftsToRecords(templateize(filename, raw)),
-            'template',
-            llm == null
-                ? 'ИИ-ассистент не настроен — файл разобран встроенным шаблоном'
-                : 'ИИ выключен — файл разобран встроенным шаблоном');
+        fallbackReason = llm == null
+            ? 'ИИ-ассистент не настроен'
+            : 'ИИ выключен';
       }
+      // 3) резервный путь — офлайн-шаблонизатор
+      status.value = 'Разбираю встроенным шаблоном…';
+      frac.value = 0.9;
+      outcome = ImportOutcome(
+          draftsToRecords(templateize(filename, raw)),
+          'template',
+          '$fallbackReason — файл разбит встроенным шаблоном '
+              '(заголовки/записи), текст не изменялся');
+      frac.value = 1;
     } catch (e) {
       AppLog.e('import', e);
       failure = 'Файл не удалось разобрать: $e';
@@ -765,12 +806,14 @@ Future<void> _importAnyFile(BuildContext context, WidgetRef ref) async {
   }
 
   final done = run();
-  // оверлей-диалог закрывается сам, когда разбор завершён (успех или нет)
   await showDialog<void>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => _ImportProgressDialog(status: status, done: done),
+    builder: (_) =>
+        _ImportProgressDialog(status: status, frac: frac, done: done),
   );
+  status.dispose();
+  frac.dispose();
   if (failure != null) {
     sn(failure!);
     return;
@@ -780,8 +823,7 @@ Future<void> _importAnyFile(BuildContext context, WidgetRef ref) async {
     sn('В файле не нашлось содержимого для заметок');
     return;
   }
-  final r =
-      await ref.read(orchestratorProvider).importRecords(oc.records);
+  final r = await ref.read(orchestratorProvider).importRecords(oc.records);
   AppLog.i('import',
       'импорт файла $filename via ${oc.via}: +${r.added} новых, ~${r.updated}, пропущено ${r.skipped}');
   await ref.read(notesProvider.notifier).refresh();
@@ -792,8 +834,10 @@ Future<void> _importAnyFile(BuildContext context, WidgetRef ref) async {
 
 class _ImportProgressDialog extends StatefulWidget {
   final ValueNotifier<String> status;
+  final ValueNotifier<double?> frac;
   final Future<void> done;
-  const _ImportProgressDialog({required this.status, required this.done});
+  const _ImportProgressDialog(
+      {required this.status, required this.frac, required this.done});
 
   @override
   State<_ImportProgressDialog> createState() => _ImportProgressDialogState();
@@ -814,17 +858,22 @@ class _ImportProgressDialogState extends State<_ImportProgressDialog> {
       canPop: false,
       child: AlertDialog(
         key: const Key('import-file-progress'),
-        content: Row(children: [
-          const SizedBox(
-              width: 22,
-              height: 22,
-              child: CircularProgressIndicator(strokeWidth: 2.5)),
-          const SizedBox(width: 16),
-          Expanded(
-              child: ValueListenableBuilder<String>(
-                  valueListenable: widget.status,
-                  builder: (_, s, __) => Text(s))),
-        ]),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ValueListenableBuilder<String>(
+                valueListenable: widget.status,
+                builder: (_, s, __) => Text(s)),
+            const SizedBox(height: 12),
+            ValueListenableBuilder<double?>(
+                valueListenable: widget.frac,
+                builder: (_, f, __) => LinearProgressIndicator(
+                    key: const Key('import-file-bar'),
+                    value: f,
+                    minHeight: 6)),
+          ],
+        ),
       ),
     );
   }

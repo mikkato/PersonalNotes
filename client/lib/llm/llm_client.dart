@@ -10,8 +10,13 @@ class LlmReply {
   final String text;
   final int promptTokens;
   final int completionTokens;
+
+  /// 'stop' | 'length' | ... — 'length' значит ответ обрезан, JSON неполный.
+  final String finishReason;
   const LlmReply(this.text,
-      {this.promptTokens = 0, this.completionTokens = 0});
+      {this.promptTokens = 0,
+      this.completionTokens = 0,
+      this.finishReason = ''});
 }
 
 /// Ошибки клиента — в терминах userError-слоя (текст безопасен для UI).
@@ -42,7 +47,9 @@ class LlmClient {
       required String apiKey,
       required String model,
       required List<Map<String, String>> messages,
-      String? system}) async {
+      String? system,
+      int? maxTokens,
+      double? temperature}) async {
     final base = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
     final body = {
       'model': model,
@@ -56,7 +63,11 @@ class LlmClient {
     try {
       final r = await _dio.post<dynamic>(
         '$base/chat/completions',
-        data: body,
+        data: {
+          ...body,
+          if (maxTokens != null) 'max_tokens': maxTokens,
+          if (temperature != null) 'temperature': temperature,
+        },
         options: Options(
           headers: {
             'Authorization': 'Bearer $apiKey',
@@ -86,11 +97,15 @@ class LlmClient {
         throw const LlmError('empty');
       }
       final usage = (json['usage'] as Map?) ?? const {};
+      final finish = choices!.first is Map
+          ? (((choices.first as Map)['finish_reason'])?.toString() ?? '')
+          : '';
       AppLog.i('llm',
-          'ответ получен: ${content.length} симв., токены ${usage['prompt_tokens']}/${usage['completion_tokens']}');
+          'ответ получен: ${content.length} симв., токены ${usage['prompt_tokens']}/${usage['completion_tokens']}, finish=$finish');
       return LlmReply(content,
           promptTokens: (usage['prompt_tokens'] as num?)?.toInt() ?? 0,
-          completionTokens: (usage['completion_tokens'] as num?)?.toInt() ?? 0);
+          completionTokens: (usage['completion_tokens'] as num?)?.toInt() ?? 0,
+          finishReason: finish);
     } on DioException catch (e) {
       throw _mapDio(e);
     } on LlmError {
@@ -99,6 +114,68 @@ class LlmClient {
       AppLog.e('llm', e);
       throw const LlmError('badjson');
     }
+  }
+
+  /// Максимум контекста модели: GET {base}/model/info (LiteLLM), затем
+  /// /v1/models (некоторые прокси кладут context_window туда). null — если
+  /// лимиты нигде не объявлены (вызывающий код использует консервативный дефолт).
+  Future<({int? maxInput, int? maxOutput})> discoverContext(
+      {required String baseUrl,
+      required String apiKey,
+      required String model}) async {
+    final base = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final h = Options(
+        headers: {'Authorization': 'Bearer $apiKey'},
+        receiveTimeout: const Duration(seconds: 15),
+        validateStatus: (s) => s != null && s < 400);
+    // 1) LiteLLM /model/info (base без /v1)
+    for (final url in [
+      '${base.endsWith('/v1') ? base.substring(0, base.length - 3) : base}/model/info',
+      '$base/model/info',
+    ]) {
+      try {
+        final r = await _dio.get<dynamic>(url, options: h);
+        dynamic d = r.data;
+        if (d is String) d = jsonDecode(d);
+        if (d is! Map) continue;
+        final data = d['data'];
+        if (data is! List) continue;
+        for (final entry in data) {
+          if (entry is! Map) continue;
+          if (entry['model_name'] != model) continue;
+          final info = (entry['model_info'] as Map?) ?? entry;
+          final mi = (info['max_input_tokens'] as num?)?.toInt();
+          final mo = (info['max_output_tokens'] as num?)?.toInt();
+          final cw = (info['context_window'] as num?)?.toInt();
+          AppLog.i('llm', 'контекст $model: input=$mi output=$mo cw=$cw');
+          if (mi == null && cw == null) continue;
+          return (
+            maxInput: mi ?? (cw != null && mo != null ? cw - mo : cw),
+            maxOutput: mo
+          );
+        }
+      } on DioException {
+        continue;
+      } catch (_) {
+        continue;
+      }
+    }
+    // 2) /v1/models — у некоторых прокси есть context_window
+    try {
+      final r = await _dio.get<dynamic>('$base/models', options: h);
+      dynamic d = r.data;
+      if (d is String) d = jsonDecode(d);
+      if (d is Map && d['data'] is List) {
+        for (final entry in (d['data'] as List)) {
+          if (entry is Map && entry['id'] == model) {
+            final cw = (entry['context_window'] as num?)?.toInt() ??
+                (entry['max_model_len'] as num?)?.toInt();
+            if (cw != null) return (maxInput: cw, maxOutput: null);
+          }
+        }
+      }
+    } catch (_) {}
+    return const (maxInput: null, maxOutput: null);
   }
 
   /// Проверка связи: GET /models; провайдеры без него — 1-токенный чат.

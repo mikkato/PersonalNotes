@@ -8,6 +8,7 @@ import 'package:intl/intl.dart';
 import 'package:pncore/pncore.dart' as core;
 
 import '../../db/dao.dart';
+import '../../llm/llm_health.dart';
 import '../../state/providers.dart';
 import '../../strings.dart';
 import '../../sync/orchestrator.dart';
@@ -16,6 +17,7 @@ import '../user_error.dart';
 import '../widgets/disk_settings.dart';
 import '../widgets/rekey.dart';
 import '../widgets/tag_chips.dart';
+import 'ai_duplicates_screen.dart';
 
 /// Brief dp/sp table (FROZEN): row 68dp min / gutter 16 / sticky header 32 /
 /// title 15sp w600 / preview 13sp / meta 12sp.
@@ -309,6 +311,20 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
                     initial: notifier.tagFilter),
               );
               if (picked != null) notifier.setTagFilter(picked);
+            },
+          ),
+          // v1.9.12: умные дубликаты содержимого (ИИ-подтверждение + слияние)
+          IconButton(
+            key: const Key('aidup-open'),
+            tooltip: 'Поиск дубликатов (ИИ)',
+            icon: Icon(Icons.copy_all_outlined,
+                color: ref.watch(llmHealthProvider).usable
+                    ? Theme.of(context).colorScheme.primary
+                    : null),
+            onPressed: () {
+              ref.read(llmHealthProvider.notifier).check();
+              Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => const AiDuplicatesScreen()));
             },
           ),
         ],

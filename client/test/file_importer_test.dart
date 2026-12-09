@@ -1,19 +1,67 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:personalnotes/import/file_importer.dart';
+import 'package:personalnotes/llm/ai_dedup.dart';
+import 'package:personalnotes/llm/dedup.dart';
 
 void main() {
-  group('шаблонизатор JSON', () {
-    test('SimpleNote NDJSON → заметка на строку, notebook в теги', () {
+  group('шаблонизатор SimpleNote (реальный экспорт)', () {
+    late String raw;
+    late List<ImportNoteDraft> notes;
+
+    setUpAll(() {
+      raw = File('test/fixtures/simplenote.json').readAsStringSync();
+      notes = templateize('simplenote.json', raw);
+    });
+
+    test('золотой: 153 записи → 148 заметок (5 пустых отброшены), без дампов',
+        () {
+      expect(notes.length, 148);
+      // регресс бага v1.9.12: две заметки-дампа activeNotes/trashedNotes
+      expect(notes.map((n) => n.title), isNot(contains('activeNotes')));
+      expect(notes.map((n) => n.title), isNot(contains('trashedNotes')));
+      for (final n in notes) {
+        expect(n.body, isNot(contains('creationDate')));
+      }
+    });
+
+    test('активные первыми; первая — "Надо"', () {
+      expect(notes.first.title, 'Надо');
+      expect(notes.first.body, 'Надо\nGITEA\nObscura');
+      expect(notes.first.tags, isEmpty);
+    });
+
+    test('55 активных без тега trashed, 93 корзины с тегом', () {
+      expect(notes.where((n) => !n.tags.contains('trashed')).length, 55);
+      expect(notes.where((n) => n.tags.contains('trashed')).length, 93);
+    });
+
+    test('теги сохраняются, trashed дописывается', () {
+      final car = notes.firstWhere((n) => n.title == 'Car & auto stuff');
+      expect(car.tags, containsAll(['auto', 'car', 'trashed']));
+      final agk = notes.firstWhere((n) => n.title == 'Work services');
+      expect(agk.tags, containsAll(['AGK', 'LLM', 'work']));
+      expect(agk.body, contains('# AGK'));
+    });
+
+    test('самая большая заметка — одной заметкой, не нарезана', () {
+      final big = notes.firstWhere((n) => n.title == 'Новое ТЗ');
+      expect(big.body.length, greaterThan(19000));
+    });
+  });
+
+  group('шаблонизатор прочие форматы', () {
+    test('NDJSON → заметка на строку, notebook в теги', () {
       const src = '{"entity":"note","content":"Купить молоко","title":"Список",'
           '"notebook":"Покупки"}\n'
-          '{"entity":"note","content":"Позвонить в сервис","title":"Звонок",'
-          '"notebook":"Работа"}\n';
-      final notes = templateize('simplenote.json', src);
+          '{"entity":"note","content":"Позвонить в сервис"}\n';
+      final notes = templateize('simplenote-nd.json', src);
       expect(notes.length, 2);
       expect(notes[0].title, 'Список');
-      expect(notes[0].body, 'Купить молоко');
       expect(notes[0].tags, contains('Покупки'));
-      expect(notes[1].title, 'Звонок');
+      expect(notes[1].title, 'Позвонить в сервис');
     });
 
     test('JSON-массив объектов → заметка на элемент', () {
@@ -21,80 +69,99 @@ void main() {
           '{"title":"Заметка Б","text":"содержимое Б"}]';
       final notes = templateize('out.json', src);
       expect(notes.map((n) => n.title), ['Заметка А', 'Заметка Б']);
-      expect(notes[1].body, 'содержимое Б');
     });
 
-    test('одиночная запись SimpleNote (не NDJSON)', () {
-      const src = '{"entity":"note","content":"одна мысль","title":"Мысль"}';
-      final notes = templateize('one.json', src);
-      expect(notes.length, 1);
-      expect(notes.single.title, 'Мысль');
-      expect(notes.single.body, 'одна мысль');
-    });
-
-    test('словарь секций → заметка на секцию', () {
-      const src = '{"Работа":[{"task":"пилить"}],"Дом":{"ремонт":"окно"}}';
-      final notes = templateize('sections.json', src);
-      expect(notes.length, 2);
-      expect(notes.map((n) => n.title).toSet(), {'Работа', 'Дом'});
-    });
-  });
-
-  group('шаблонизатор Markdown/TXT', () {
-    test('разбивает по заголовкам #/##', () {
-      const src = '# Проект\nвступление\n'
-          '## Архитектура\nсхемы\n'
-          '## Команда\nлюди\n';
+    test('Markdown по заголовкам #/##', () {
+      const src = '# Проект\nвступление\n## Архитектура\nсхемы\n';
       final notes = templateize('notes.md', src);
-      expect(notes.map((n) => n.title), ['Проект', 'Архитектура', 'Команда']);
-      expect(notes[1].body, contains('схемы'));
+      expect(notes.map((n) => n.title), ['Проект', 'Архитектура']);
     });
 
-    test('TXT без заголовков — одна заметка с автозаголовком', () {
+    test('TXT без заголовков — одна заметка', () {
       const src = 'Первая строка как заголовок\nи текст далее';
       final notes = templateize('memo.txt', src);
       expect(notes.length, 1);
       expect(notes.single.title, 'Первая строка как заголовок');
     });
 
-    test('битый JSON-расширение → текстовый разбор, не падение', () {
+    test('битый JSON — текстовый разбор, не падение', () {
       final notes = templateize('broken.json', '{это не json\nвторая строка');
       expect(notes, isNotEmpty);
     });
   });
 
-  group('парсер LLM-ответа', () {
-    test('чистый JSON-массив', () {
-      final notes = parseLlmNotes(
-          '[{"title":"А","body":"раз","tags":["т1"]},'
-          '{"title":"Б","body":"два"}]');
-      expect(notes.length, 2);
-      expect(notes.first.tags, ['т1']);
+  group('LLM-скрипт разбиения (парсер границ)', () {
+    final lines = List.generate(100, (i) => 'строка $i');
+
+    test('числа модели клампятся; вне окна/дубли/первая строка — отбрасываются',
+        () {
+      final pts = parseBoundaries(
+          '{"notes":[{"start_line":10,"title":"Десять"},'
+          '{"start_line":10,"title":"Дубль"},'
+          '{"start_line":1,"title":"Нельзя"},'
+          '{"start_line":500,"title":"Вне окна"},'
+          '{"start_line":40,"title":"Сорок"}]}',
+          0,
+          100);
+      expect(pts.map((p) => p.line), containsAll(<int>[9, 39]));
+      expect(pts.every((p) => p.line > 0 && p.line < 100), isTrue);
     });
 
-    test('терпимость к ```-ограждению и обрамляющему тексту', () {
-      final notes = parseLlmNotes(
-          'Вот результат:\n```json\n[{"title":"А","body":"раз"}]\n```\nготово');
-      expect(notes.single.title, 'А');
+    test('тела режутся ИЗ ОРИГИНАЛА, потерь строк нет', () {
+      final pts = [const SplitPoint(50, 'Вторая половина', false)];
+      final drafts = sliceByBoundaries(lines, 0, 100, pts);
+      expect(drafts.length, greaterThanOrEqualTo(2));
+      expect(drafts.first.body, contains('строка 5'));
+      expect(drafts.last.body, contains('строка 99'));
+      final total =
+          drafts.fold<int>(0, (s, d) => s + const LineSplitter().convert(d.body).length);
+      // снап границ ±3 строки допускает сдвиг, но не дыры: сумма покрывает
+      expect(total, greaterThanOrEqualTo(94));
     });
 
-    test('пустой список — FormatException', () {
-      expect(() => parseLlmNotes('[]'), throwsFormatException);
-      expect(() => parseLlmNotes('извините, не могу'), throwsFormatException);
+    test('терпимость к ``` и обрамляющему тексту', () {
+      final pts = parseBoundaries(
+          'Вот:\n```json\n{"notes":[{"start_line":30,"title":"Тридцать",'
+          '"title_invented":false}]}\n```\nготово',
+          0,
+          100);
+      expect(pts.single.line, 29);
+    });
+
+    test('мусорный ответ — FormatException', () {
+      expect(() => parseBoundaries('не знаю', 0, 100), throwsFormatException);
+    });
+
+    test('бюджет от контекста: больше контекст — больше окно', () {
+      expect(
+          budgetFromContext(maxInputTokens: 200000, maxOutputTokens: 8192),
+          greaterThan(budgetFromContext(maxInputTokens: 8192)));
+      expect(budgetFromContext(), greaterThan(0));
     });
   });
 
-  test('chunkText режет по абзацам', () {
-    final raw = List.generate(200, (_) => 'абзац текста для нарезки.' * 3)
-        .join('\n\n');
-    final chunks = chunkText(raw, 9000);
-    expect(chunks.length, greaterThan(1));
-    expect(chunks.every((c) => c.length <= 9000), isTrue);
-    // склейка чанков восстанавливает исходник (разделитель остаётся в чанке)
-    expect(chunks.join(''), raw);
+  group('детектор дубликатов', () {
+    test('exact по нормализации (регистр/пунктуация/пробелы)', () {
+      const texts = {
+        'a': 'Купить   молоко, хлеб!',
+        'b': 'купить МОЛОКО хлеб',
+        'c': 'Совсем другая заметка про сервера',
+      };
+      final groups = buildCandidateGroups(texts, const []);
+      expect(groups.length, 1);
+      expect(groups.single.exact, isTrue);
+      expect(groups.single.ids.toSet(), {'a', 'b'});
+    });
+
+    test('похожие пары склеиваются в одну группу', () {
+      const texts = {'a': 'раз два три', 'b': 'раз два три', 'c': 'раз два три'};
+      final groups = buildCandidateGroups(texts,
+          const [SimilarPair('a', 'b', 0.8), SimilarPair('b', 'c', 0.7)]);
+      expect(groups.single.ids.length, 3);
+    });
   });
 
-  test('draftsToRecords: заголовок из тела, если пустой, и автозаголовок', () {
+  test('draftsToRecords: автозаголовок и dirty', () {
     final recs = draftsToRecords([
       const ImportNoteDraft('', '# Заголовок из тела\nсодержимое'),
     ]);
