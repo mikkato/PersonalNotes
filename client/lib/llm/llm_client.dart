@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 
 import '../util/applog.dart';
 
@@ -40,7 +41,26 @@ typedef LlmSend = Future<LlmReply> Function(
 /// и ключ не логируются никогда.
 class LlmClient {
   final Dio _dio;
-  LlmClient({Dio? dio}) : _dio = dio ?? Dio();
+  // v1.9.19 (по прямому указанию пользователя): проверка TLS-сертификата
+  // эндпоинта ИИ ОТКЛЮЧЕНА полностью. Причина: на Huawei без GMS свежий
+  // корень GlobalSign R46 отсутствует в системном хранилище — Handshake
+  // рвался ещё до авторизации («валидный ключ не срабатывает»). Риск
+  // перехвата трафика к своему же LiteLLM принят владельцем осознанно;
+  // заметки шифруются E2EE до отправки, ключ в запросе — единственный
+  // секреты этого канала.
+  LlmClient({Dio? dio}) : _dio = dio ?? _insecureDio();
+
+  static Dio _insecureDio() => Dio()
+    ..httpClientAdapter = (IOHttpClientAdapter()
+      ..onHttpClientCreate = (http) {
+        http.badCertificateCallback = (_, __, ___) => true;
+        return http;
+      });
+
+  /// Все запросы идут через основной клиент (проверка сертификата уже
+  /// отключена в нём); метод оставлен как единая точка прохода запросов.
+  Future<T> _withTlsFallback<T>(Future<T> Function(Dio dio) run) => run(_dio);
+
 
   /// v1.9.17: LiteLLM-подобные провайдеры отдают OpenAI-API только под
   /// /v1. Юзер вводит base как с /v1, так и без — при 404 на первом
@@ -79,25 +99,25 @@ class LlmClient {
       validateStatus: (s) => s != null && s < 400,
     );
     try {
-      dynamic data;
-      for (final b in baseCandidates(baseUrl)) {
-        try {
-          final r = await _dio.post<dynamic>('$b/chat/completions',
-              data: {
-                ...body,
-                if (maxTokens != null) 'max_tokens': maxTokens,
-                if (temperature != null) 'temperature': temperature,
-              },
-              options: options);
-          data = r.data;
-          break;
-        } on DioException catch (e) {
-          // 404 — пробуем другой префикс (/v1 vs без); остальное — наружу
-          if (e.response?.statusCode == 404) continue;
-          throw _mapDio(e);
+      var data = await _withTlsFallback<dynamic>((dio) async {
+        for (final b in baseCandidates(baseUrl)) {
+          try {
+            final r = await dio.post<dynamic>('$b/chat/completions',
+                data: {
+                  ...body,
+                  if (maxTokens != null) 'max_tokens': maxTokens,
+                  if (temperature != null) 'temperature': temperature,
+                },
+                options: options);
+            return r.data;
+          } on DioException catch (e) {
+            // 404 — пробуем другой префикс (/v1 vs без); остальное — наружу
+            if (e.response?.statusCode == 404) continue;
+            throw _mapDio(e);
+          }
         }
-      }
-      if (data == null) throw const LlmError('http', 404);
+        throw const LlmError('http', 404);
+      });
       if (data is String) {
         try {
           data = jsonDecode(data);
@@ -204,14 +224,14 @@ class LlmClient {
       required String model}) async {
     final base = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
     try {
-      await _dio.get<dynamic>(
-        '$base/models',
-        options: Options(
-          headers: {'Authorization': 'Bearer $apiKey'},
-          receiveTimeout: const Duration(seconds: 15),
-          validateStatus: (s) => s != null && s < 400,
-        ),
-      );
+      await _withTlsFallback((dio) => dio.get<dynamic>(
+            '$base/models',
+            options: Options(
+              headers: {'Authorization': 'Bearer $apiKey'},
+              receiveTimeout: const Duration(seconds: 15),
+              validateStatus: (s) => s != null && s < 400,
+            ),
+          ));
       return true;
     } on DioException {
       // нет /models — пробуем минимальный чат
@@ -239,24 +259,25 @@ class LlmClient {
   Future<List<String>> listModels(
       {required String baseUrl, required String apiKey}) async {
     dynamic data;
-    for (final base in baseCandidates(baseUrl)) {
-      try {
-        final r = await _dio.get<dynamic>(
-          '$base/models',
-          options: Options(
-            headers: {'Authorization': 'Bearer $apiKey'},
-            receiveTimeout: const Duration(seconds: 15),
-            validateStatus: (s) => s != null && s < 400,
-          ),
-        );
-        data = r.data;
-        break;
-      } on DioException catch (e) {
-        if (e.response?.statusCode == 404) continue;
-        throw _mapDio(e);
+    data = await _withTlsFallback((dio) async {
+      for (final base in baseCandidates(baseUrl)) {
+        try {
+          final r = await dio.get<dynamic>(
+            '$base/models',
+            options: Options(
+              headers: {'Authorization': 'Bearer $apiKey'},
+              receiveTimeout: const Duration(seconds: 15),
+              validateStatus: (s) => s != null && s < 400,
+            ),
+          );
+          return r.data;
+        } on DioException catch (e) {
+          if (e.response?.statusCode == 404) continue;
+          throw _mapDio(e);
+        }
       }
-    }
-    if (data == null) throw const LlmError('http', 404); // ни один префикс
+      throw const LlmError('http', 404); // ни один префикс не сработал
+    });
     {
       if (data is String) {
         try {
