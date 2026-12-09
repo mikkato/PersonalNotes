@@ -135,7 +135,7 @@ class MainActivity : FlutterFragmentActivity() {
         super.configureFlutterEngine(flutterEngine)
         // ---- v1.9.7: диктовка (push-to-talk + локальный STT sherpa-onnx) ----
         speech = ru.mytolm.personalnotes.speech.SpeechEngine(
-            filesDir = filesDir,
+            filesRoot = filesDir,
             toDart = { method, args ->
                 // события прогресса установки — на канал pn/speech
                 speechChannel?.invokeMethod(method, args)

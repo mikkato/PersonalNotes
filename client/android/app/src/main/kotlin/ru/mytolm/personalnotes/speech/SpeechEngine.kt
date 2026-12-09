@@ -31,6 +31,18 @@ class SpeechEngine(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val root: File get() = File(filesRoot, "speech")
 
+    /**
+     * sherpa .so есть только для arm64-v8a (abiFilters допускает и
+     * armeabi-v7a): на 32-битном устройстве загрузка падает — диктовка
+     * честно сообщает об этом вместо краха всего приложения.
+     */
+    val nativeAvailable: Boolean = try {
+        System.loadLibrary("sherpa-onnx-jni")
+        true
+    } catch (_: Throwable) {
+        false
+    }
+
     // ---- распознаватель (ленивая загрузка, idle-release) ----
     @Volatile private var recognizer: OfflineRecognizer? = null
     @Volatile private var recognizerLoadedAt = 0L
@@ -137,11 +149,12 @@ class SpeechEngine(
     @Volatile private var downloadCancel = false
 
     fun modelStatus(): List<Map<String, Any?>> = SpeechCatalog.all.map { m ->
-        val installed = isInstalled(m)
+        val installed = nativeAvailable && isInstalled(m)
         mapOf(
             "id" to m.id,
             "title" to m.title,
-            "note" to m.note,
+            "note" to if (nativeAvailable) m.note
+            else "недоступно на этом процессоре (нужен 64-битный ARM)",
             "approxMb" to m.approxMb,
             "installed" to installed,
             "bytes" to if (installed) dirBytes(dir(m)) else partialBytes(m),
