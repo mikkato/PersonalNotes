@@ -239,4 +239,28 @@ void main() {
     expect(tester.widget<RadioListTile<String>>(radio).onChanged, isNull);
   });
 
+
+  testWidgets('регресс v1.9.10: серии PTT вставляют текст в каретку без '
+      'перевода строки', (tester) async {
+    SharedPreferences.setMockInitialValues({'stt.enabled': true});
+    mockSpeechChannel(tester, transcribed: 'привет мир');
+    final nid = await seedNote('исходник');
+    await tester.pumpWidget(app(EditorScreen(noteId: nid, startEditing: true)));
+    await tester.pumpAndSettle();
+    final ctl =
+        tester.widget<CodeEditor>(find.byType(CodeEditor)).controller!;
+    // каретка в конец (atEnd) — раньше сюда вставлялось '\n'+текст
+    ctl.selection = ctl.selection.copyWith(
+        baseOffset: ctl.text.length, extentOffset: ctl.text.length);
+    for (var round = 0; round < 2; round++) {
+      final gesture = await tester.startGesture(
+          tester.getCenter(find.byKey(const Key('stt-mic'))));
+      await tester.pump(const Duration(milliseconds: 700));
+      await gesture.up();
+      await tester.pumpAndSettle();
+    }
+    expect(ctl.text, 'исходникпривет мирпривет мир');
+    expect(ctl.text.contains('\n'), isFalse);
+  });
+
 }

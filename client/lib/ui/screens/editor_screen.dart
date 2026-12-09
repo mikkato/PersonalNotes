@@ -588,18 +588,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
       return;
     }
     if (inserted == null || !mounted) return;
-    // вставка по образцу _runLlm: каретка в конце/пусто — дописать в конец,
-    // иначе — вставить на место каретки. Путь контроллера → дебаунс-сейв.
+    // диктовка вставляется СТРОГО в каретку, без перевода строки:
+    // серии нажатий PTT продолжают текущую строку (перенос \n из
+    // LLM-вставки сюжета «абзацем» здесь давал новую строку каждый раз)
     final ctl = _ctl;
-    final current = ctl.text;
-    final caret = ctl.selection.end.offset;
-    final atEnd = current.isEmpty || caret >= current.length;
-    if (atEnd) {
-      final tail = current.isEmpty || current.endsWith('\n') ? '' : '\n';
-      ctl.text = '$current$tail$inserted';
-    } else {
-      ctl.replaceSelection(inserted);
-    }
+    ctl.replaceSelection(inserted);
     _onChanged('');
     _snack(correctionWarning ?? 'Диктовка вставлена');
   }
