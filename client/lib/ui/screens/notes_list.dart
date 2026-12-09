@@ -208,16 +208,24 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
         notifier.tagFilter.isNotEmpty ||
         notifier.folderFilter != null;
 
-    Widget row(NoteRow n) => NoteRowTile(
-          key: ValueKey('tile-${n.id}'),
-          note: n,
-          snippet: snippets[n.id],
-          selected: widget.selectedId == n.id,
-          previewLines: previewLines,
-          onTap: () => widget.onSelect(n.id),
-          onEdit: widget.onEdit == null ? null : () => widget.onEdit!(n.id),
-          onPin: () => _togglePin(n),
-          onTrash: () => _trashWithUndo(n),
+    Widget row(NoteRow n) => Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            NoteRowTile(
+              key: ValueKey('tile-${n.id}'),
+              note: n,
+              snippet: snippets[n.id],
+              selected: widget.selectedId == n.id,
+              previewLines: previewLines,
+              onTap: () => widget.onSelect(n.id),
+              onEdit: widget.onEdit == null ? null : () => widget.onEdit!(n.id),
+              onPin: () => _togglePin(n),
+              onTrash: () => _trashWithUndo(n),
+            ),
+            // v1.9.20: тонкая контрастная линия между заметками (цвет
+            // разделителя темы — адаптируется к светлой/тёмной теме)
+            const Divider(height: 1, thickness: 1),
+          ],
         );
 
     return Scaffold(

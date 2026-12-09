@@ -267,7 +267,10 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
     return _scoped(Scaffold(
       body: Row(
         children: [
-          NavigationRail(
+          // v1.9.20: ширина rail = самый длинный пункт + пара символов
+          SizedBox(
+            width: _railWidth(context),
+            child: NavigationRail(
             selectedIndex: _rail,
             onDestinationSelected: (i) => setState(() => _rail = i),
             extended: MediaQuery.sizeOf(context).width >= 900,
@@ -313,6 +316,7 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
                 ),
               ),
             ),
+            ),
           ),
           const VerticalDivider(width: 1),
           // v1.9.17: «Настройки» — широкий средний столбец: у тайлов длинные
@@ -325,7 +329,12 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
           const VerticalDivider(width: 1),
           Expanded(
             child: _rail == 0 && _selectedId != null
-                ? EditorScreen(noteId: _selectedId!)
+                // ключ по id: без него Flutter переиспользует старый State
+                // редактора — контент первой заметки «залипал» при выборе
+                // других (v1.9.19, планшетный режим)
+                ? EditorScreen(
+                    key: ValueKey('pane-editor-${_selectedId!}'),
+                    noteId: _selectedId!)
                 : Center(
                     child: Text('Выберите заметку',
                         style: Theme.of(context).textTheme.bodyMedium)),
@@ -345,6 +354,24 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
           return child;
         }),
       );
+
+  /// v1.9.20: ширина rail по самому длинному пункту + пара символов.
+  double _railWidth(BuildContext context) {
+    const labels = ['Заметки', 'Корзина', 'Теги', 'Папки', 'Настройки'];
+    final ts = Theme.of(context).textTheme.labelMedium ??
+        const TextStyle(fontSize: 12);
+    double w = 0;
+    for (final l in labels) {
+      final tp = TextPainter(
+          text: TextSpan(text: l, style: ts),
+          textDirection: Directionality.of(context))
+        ..layout();
+      if (tp.width > w) w = tp.width;
+    }
+    // + пара символов запаса и иконка с отступами (72 — стандарт extended)
+    final pad = (ts.fontSize ?? 12) * 2 + 24;
+    return (72 + w + pad).clamp(80.0, 260.0);
+  }
 
   Future<void> _createNote(bool wide) async {
     final id = await createEmptyNote(ref);
