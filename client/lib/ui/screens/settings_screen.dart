@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -6,6 +7,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../crypto/biometric_unlock.dart';
 import '../../export/archive.dart';
+import '../../import/file_importer.dart';
+import '../../llm/llm_client.dart';
 import '../../state/providers.dart';
 import '../../sync/counting_transport.dart';
 import '../../sync/orchestrator.dart';
@@ -496,6 +499,18 @@ class SettingsScreen extends ConsumerWidget {
             },
           ),
           const Divider(),
+          // v1.9.12: импорт произвольного файла (JSON/TXT/MD). Разбиение на
+          // заметки по смыслу: через LLM (с прогресс-оверлеем), при недоступ-
+          // ности ИИ — встроенный офлайн-шаблонизатор.
+          ListTile(
+            key: const Key('import-file-tile'),
+            title: const Text('Имортировать файл (JSON / TXT / MD)'),
+            subtitle: const Text('SimpleNote, выгрузки, конспекты — ИИ разобьёт '
+                'на заметки по смыслу; без ИИ — разбор по заголовкам/записям'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _importAnyFile(context, ref),
+          ),
+          const Divider(),
           // disk revision: конфиг диска вместо «переезда на сервер» — путь
           // контейнера + замена OAuth-токена (токен в secure storage).
           ListTile(
@@ -651,6 +666,165 @@ class SettingsScreen extends ConsumerWidget {
             },
           ),
         ],
+      ),
+    );
+  }
+}
+
+// ---------------- v1.9.12: импорт произвольного файла -----------------
+
+/// Импорт JSON/TXT/MD: сначала LLM (разбивает на заметки по смыслу), при
+/// недоступности ИИ — встроенный офлайн-шаблонизатор. На время разбора —
+/// модальный оверлей с прогрессом; по итогам — импорт и снэкбар.
+Future<void> _importAnyFile(BuildContext context, WidgetRef ref) async {
+  final result = await LocalStorage.duringForeignActivity(
+      () => FilePicker.platform.pickFiles(
+          type: FileType.custom,
+          allowedExtensions: const ['json', 'txt', 'md']));
+  final picked = result?.files.single;
+  final path = picked?.path;
+  if (path == null || !context.mounted) return;
+  void sn(String msg) {
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        key: const Key('import-file-snackbar'), content: Text(msg)));
+  }
+
+  final session = ref.read(mkSessionProvider);
+  if (session.mk == null) await session.restore();
+  if (session.mk == null) {
+    sn('Нужна разблокировка (пароль)');
+    return;
+  }
+  String raw;
+  try {
+    raw = await File(path).readAsString();
+  } catch (_) {
+    sn('Не удалось прочитать файл');
+    return;
+  }
+  if (raw.trim().isEmpty) {
+    sn('Файл пустой');
+    return;
+  }
+  final filename = picked!.name;
+
+  final llm = ref.read(llmClientProvider);
+  final settings = ref.read(llmSettingsProvider);
+  final status = ValueNotifier<String>('Готовлю файл…');
+  ImportOutcome? outcome;
+  String? failure;
+
+  Future<void> run() async {
+    try {
+      if (llm != null && settings.configured) {
+        try {
+          final apiKey =
+              await ref.read(llmSettingsProvider.notifier).apiKey() ?? '';
+          status.value = 'ИИ разбирает файл…';
+          outcome = await importViaLlm(
+            raw: raw,
+            onProgress: (s) => status.value = s,
+            llm: (chunk) async {
+              final reply = await llm.send(
+                  baseUrl: settings.baseUrl,
+                  apiKey: apiKey,
+                  model: settings.model,
+                  system: llmSystemPrompt,
+                  messages: [
+                    {'role': 'user', 'content': chunk}
+                  ]);
+              return reply.text;
+            },
+          );
+        } on LlmError catch (e) {
+          AppLog.i('import', 'LLM недоступен, шаблонизатор: $e');
+          status.value = 'ИИ недоступен — разбираю встроенным шаблоном…';
+          outcome = ImportOutcome(
+              draftsToRecords(templateize(filename, raw)),
+              'template',
+              'ИИ недоступен (${e.kind}) — файл разобран встроенным шаблоном');
+        } catch (e) {
+          AppLog.e('import', e);
+          status.value = 'ИИ не смог разобрать файл — встроенный шаблон…';
+          outcome = ImportOutcome(draftsToRecords(templateize(filename, raw)),
+              'template', 'ИИ не смог разобрать файл, применён встроенный шаблон');
+        }
+      } else {
+        status.value = 'Разбираю файл офлайн…';
+        outcome = ImportOutcome(draftsToRecords(templateize(filename, raw)),
+            'template',
+            llm == null
+                ? 'ИИ-ассистент не настроен — файл разобран встроенным шаблоном'
+                : 'ИИ выключен — файл разобран встроенным шаблоном');
+      }
+    } catch (e) {
+      AppLog.e('import', e);
+      failure = 'Файл не удалось разобрать: $e';
+    }
+  }
+
+  final done = run();
+  // оверлей-диалог закрывается сам, когда разбор завершён (успех или нет)
+  await showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => _ImportProgressDialog(status: status, done: done),
+  );
+  if (failure != null) {
+    sn(failure!);
+    return;
+  }
+  final oc = outcome!;
+  if (oc.records.isEmpty) {
+    sn('В файле не нашлось содержимого для заметок');
+    return;
+  }
+  final r =
+      await ref.read(orchestratorProvider).importRecords(oc.records);
+  AppLog.i('import',
+      'импорт файла $filename via ${oc.via}: +${r.added} новых, ~${r.updated}, пропущено ${r.skipped}');
+  await ref.read(notesProvider.notifier).refresh();
+  final base = 'Добавлено заметок: ${r.added} (обновлено ${r.updated}, '
+      'пропущено ${r.skipped})';
+  sn(oc.warning == null ? base : '$base. ${oc.warning}');
+}
+
+class _ImportProgressDialog extends StatefulWidget {
+  final ValueNotifier<String> status;
+  final Future<void> done;
+  const _ImportProgressDialog({required this.status, required this.done});
+
+  @override
+  State<_ImportProgressDialog> createState() => _ImportProgressDialogState();
+}
+
+class _ImportProgressDialogState extends State<_ImportProgressDialog> {
+  @override
+  void initState() {
+    super.initState();
+    widget.done.whenComplete(() {
+      if (mounted) Navigator.of(context).pop();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: false,
+      child: AlertDialog(
+        key: const Key('import-file-progress'),
+        content: Row(children: [
+          const SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(strokeWidth: 2.5)),
+          const SizedBox(width: 16),
+          Expanded(
+              child: ValueListenableBuilder<String>(
+                  valueListenable: widget.status,
+                  builder: (_, s, __) => Text(s))),
+        ]),
       ),
     );
   }
