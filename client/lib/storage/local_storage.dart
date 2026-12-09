@@ -31,6 +31,19 @@ class LocalStorage {
   /// и экспорт не записывался.
   static bool pickerActive = false;
 
+  /// v1.9.7: обернуть ЛЮБУЮ чужую активность поверх приложения (SAF-пикер,
+  /// share sheet) — на время вызова Shell не роняет MK на паузе. Тот же
+  /// прецедент, что biometricUnlock.authInProgress: приложение видно
+  /// пользователю, окно MK не длиннее самого диалога.
+  static Future<R> duringForeignActivity<R>(Future<R> Function() body) async {
+    pickerActive = true;
+    try {
+      return await body();
+    } finally {
+      pickerActive = false;
+    }
+  }
+
   /// Вызвать системный выбор папки. null = пользователь отменил.
   Future<String?> chooseFolder() async {
     pickerActive = true;

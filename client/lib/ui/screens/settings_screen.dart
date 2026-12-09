@@ -9,6 +9,7 @@ import '../../export/archive.dart';
 import '../../state/providers.dart';
 import '../../sync/counting_transport.dart';
 import '../../sync/orchestrator.dart';
+import '../../storage/local_storage.dart';
 import '../../util/applog.dart';
 import '../user_error.dart';
 import '../widgets/update_tile.dart';
@@ -434,12 +435,19 @@ class SettingsScreen extends ConsumerWidget {
                 'потом уйдёт в контейнер на Диске'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () async {
-              final result = await FilePicker.platform.pickFiles(
-                  type: FileType.custom, allowedExtensions: const ['json']);
+              // v1.9.7: пикер файла = чужая активность → paused → сброс MK →
+              // «Нужна разблокировка (пароль)» вместо импорта. Guard не даёт
+              // ключу уйти из памяти; restore() — страховка, если пауза всё
+              // же случилась (устройство разблокировано, диалог закрыт).
+              final result = await LocalStorage.duringForeignActivity(
+                  () => FilePicker.platform.pickFiles(
+                      type: FileType.custom,
+                      allowedExtensions: const ['json']));
               final path = result?.files.single.path;
               if (path == null || !context.mounted) return;
-              final mk = ref.read(mkSessionProvider).mk;
-              if (mk == null) {
+              final session = ref.read(mkSessionProvider);
+              if (session.mk == null) await session.restore();
+              if (session.mk == null) {
                 ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
                     content: Text('Нужна разблокировка (пароль)')));
                 return;
