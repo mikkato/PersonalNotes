@@ -68,6 +68,13 @@ android {
             // Release signing from android/key.properties (git-ignored; falls
             // back to debug keys for dev machines without the keystore).
             signingConfig = if (keystorePropsFile.exists()) releaseSigning else signingConfigs.getByName("debug")
+            // v1.9.9: JNI-обёртки sherpa/vosk читаются нативным кодом по
+            // имени поля (GetFieldID) — без keep правил R8 переименовывает
+            // decodingMethod и диктовка падает «Failed to get field ID ...»
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 
