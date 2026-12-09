@@ -16,7 +16,7 @@ dependencies:
   # v1.7: явная зависимость — sha256-отпечаток MK для сброса dec-кэша
   crypto: ^3.0.5
 
-  cupertino_icons: ^1.0.8
+  cupertino_icons: ^2.0.0
 
   # core (design §5; argon2/pointycastle live inside pncore)
   flutter_riverpod: ^2.6.1
