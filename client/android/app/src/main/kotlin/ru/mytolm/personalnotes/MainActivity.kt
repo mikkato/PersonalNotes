@@ -205,6 +205,58 @@ class MainActivity : FlutterFragmentActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pn/log")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    // периодический дамп Dart-буфера: Downloads/PNote-log.txt
+                    // (без дат — всегда один актуальный файл) + путь во вход
+                    "writeLog" -> {
+                        val text = call.argument<String>("text") ?: ""
+                        val ok = PnLog.writeDownloads(
+                            "PNote-log.txt", text)
+                        // локальная копия — источник для crash-дампа
+                        // (файл MediaStore обычным File не прочитать)
+                        try {
+                            java.io.File(getExternalFilesDir(null),
+                                "PNote-log.txt").writeText(text)
+                            PnLog.dartDumpPath =
+                                java.io.File(getExternalFilesDir(null),
+                                    "PNote-log.txt").absolutePath
+                        } catch (_: Exception) {}
+                        result.success(if (ok)
+                            "Downloads/PNote-log.txt" else null)
+                    }
+                    // Dart считает это фатальным — свой dated-файл
+                    "writeCrash" -> {
+                        val text = call.argument<String>("text") ?: ""
+                        val ts = java.text.SimpleDateFormat(
+                            "yyyy-MM-dd-HH-mm-ss", java.util.Locale.US)
+                            .format(java.util.Date())
+                        val name = "PersonalNotes-error-$ts.txt"
+                        PnLog.writeDownloads(name, text)
+                        try {
+                            PnLog.crashDir().mkdirs()
+                            java.io.File(PnLog.crashDir(), name)
+                                .writeText(text)
+                        } catch (_: Exception) {}
+                        result.success(name)
+                    }
+                    "listCrashes" -> {
+                        val dir = PnLog.crashDir()
+                        val files: List<java.io.File> =
+                            dir.listFiles()?.sortedBy { it.name }
+                                ?: emptyList()
+                        result.success(files.map { f ->
+                            try {
+                                f.readText()
+                            } catch (_: Exception) {
+                                ""
+                            }
+                        })
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pn/device")
             .setMethodCallHandler { call, result ->
                 when (call.method) {

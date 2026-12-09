@@ -1,7 +1,9 @@
+import 'dart:io';
 import 'dart:isolate';
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:workmanager/workmanager.dart';
@@ -61,6 +63,8 @@ void main() {
   };
   PlatformDispatcher.instance.onError = (error, stack) {
     AppLog.e('error', 'Uncaught: $error', stack);
+    // v1.9.14: фатальное — немедленно на диск (посмертный разбор крашей)
+    AppLog.flushCrashLog(AppLog.dump());
     return false; // стандартная реакция (лог в консоль) сохраняется
   };
   Isolate.current.addErrorListener(RawReceivePort((pair) {
@@ -69,6 +73,11 @@ void main() {
         err.length > 1 ? err.last as StackTrace : null);
   }).sendPort);
   AppLog.i('app', 'приложение запущено');
+  // v1.9.14: файловый журнал (Downloads) + поднятие прошлых крашей
+  if (Platform.isAndroid) {
+    AppLog.attachDiskWriter(const MethodChannel('pn/log'));
+    AppLog.importNativeCrashes();
+  }
   initWorkManager();
   runApp(appScope(AppDatabase.open()));
 }

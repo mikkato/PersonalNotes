@@ -636,24 +636,33 @@ class SyncOrchestrator {
 /// callback can report failure (network/disk errors → Android backs off)
 /// instead of blindly reporting success. 'no-session' when nothing to do.
 Future<String> syncNowBackgroundStatus() async {
-  // Guarded best-effort: no session → nothing to do.
-  final session = MkSession();
-  if (!await session.restore()) return 'no-session';
-  final db = AppDatabase.open();
-  final o = SyncOrchestrator(
-    db: db,
-    session: session,
-    diskToken: () => session.diskToken(),
-    onTokenExpired: () async {},
-    // v1.8.0: фоновый WorkManager-sync тоже обязан уважать локальный режим
-    localOnly: () async => await Dao(db).metaGet('local_only') == '1',
-  );
+  // v1.9.14: фоновый isolate без перехватчиков — любое вылетевшее
+  // исключение роняло всё приложение (падение «на синхронизации»).
+  // Ловим всё, ложим в logcat/журнал, отдаём фазу ошибки наружу.
   try {
-    await o.syncNow();
-    return o.status.phase;
-  } finally {
-    o.dispose();
-    await db.close();
+    // Guarded best-effort: no session → nothing to do.
+    final session = MkSession();
+    if (!await session.restore()) return 'no-session';
+    final db = AppDatabase.open();
+    final o = SyncOrchestrator(
+      db: db,
+      session: session,
+      diskToken: () => session.diskToken(),
+      onTokenExpired: () async {},
+      // v1.8.0: фоновый WorkManager-sync тоже обязан уважать локальный режим
+      localOnly: () async => await Dao(db).metaGet('local_only') == '1',
+    );
+    try {
+      await o.syncNow();
+      return o.status.phase;
+    } finally {
+      o.dispose();
+      await db.close();
+    }
+  } catch (e, st) {
+    // ignore: avoid_print
+    print('PN sync-bg FATAL: $e\n$st');
+    return 'error: $e';
   }
 }
 

@@ -9,6 +9,8 @@ library;
 
 import 'dart:collection';
 
+import 'package:flutter/services.dart';
+
 class LogLine {
   final DateTime at;
   final String tag; // sync | auth | lock | biometric | migration | import | wipe | net | kit | app
@@ -61,6 +63,61 @@ class AppLog {
   static List<String> snapshot() => _lines.map((l) => l.format()).toList();
 
   static String dump() => snapshot().join('\n');
+
+  // ---------- v1.9.14: файловый журнал в Downloads ----------
+  static MethodChannel? _ch; // 'pn/log', ставится из main()
+  static String? lastFilePath;
+
+  /// Подключает native-канал и включает запись дамп-файла на диск.
+  static void attachDiskWriter(MethodChannel channel) {
+    _ch = channel;
+    addListener(scheduleDump);
+    // сразу один дамп: даже без событий журнал должен появиться в Downloads
+    scheduleDump();
+  }
+
+  static int _dumpQueued = 0;
+
+  /// Не чаще раза в минуту пишем весь буфер в файл (best-effort).
+  static void scheduleDump() {
+    if (_ch == null) return;
+    if (_dumpQueued > 0) return;
+    _dumpQueued = 1;
+    Future.delayed(const Duration(seconds: 20), () async {
+      _dumpQueued = 0;
+      try {
+        lastFilePath =
+            await _ch!.invokeMethod('writeLog', {'text': dump()});
+      } catch (_) {/* нет канала/pinned-плагина — журнал остаётся в памяти */}
+    });
+  }
+
+  /// Прикладные ошибки в native-журнал (для посмертного разбора).
+  static Future<String?> flushCrashLog(String text) async {
+    try {
+      return await _ch?.invokeMethod('writeCrash', {'text': text});
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Native-краш-файлы с прошлых запусков (из внутреннего кэша) —
+  /// поднимаем их в буфер, чтобы увидеть на экране «Журнал».
+  static Future<void> importNativeCrashes() async {
+    try {
+      final list = await _ch?.invokeMethod<List<Object?>>('listCrashes');
+      if (list == null || list.isEmpty) return;
+      for (final raw in list) {
+        final s = raw.toString();
+        if (s.isEmpty) continue;
+        _lines.addLast(LogLine(
+            DateTime.now(), 'crash', 'native-краш: ${_trimTail(s)}'));
+      }
+    } catch (_) {}
+  }
+
+  static String _trimTail(String s) =>
+      s.length <= 2000 ? s : '…${s.substring(s.length - 2000)}';
 
   static void clear() {
     _lines.clear();

@@ -95,7 +95,18 @@ class _LogViewerScreenState extends State<LogViewerScreen> {
         ],
       ),
       body: SafeArea(
-        child: _lines.isEmpty
+        child: Column(children: [
+          // v1.9.14: подсказка, где лежит актуальный файловый журнал
+          if (AppLog.lastFilePath != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Text(
+                  'файл: ${AppLog.lastFilePath} (обновляется автоматически)',
+                  key: const Key('log-file-path'),
+                  style: Theme.of(context).textTheme.bodySmall),
+            ),
+          Expanded(
+            child: _lines.isEmpty
             ? const Center(
                 child: Text('Журнал пуст', key: Key('log-empty')))
             : ListView.builder(
@@ -111,6 +122,8 @@ class _LogViewerScreenState extends State<LogViewerScreen> {
                   ),
                 ),
               ),
+          ),
+        ]),
       ),
     );
   }
