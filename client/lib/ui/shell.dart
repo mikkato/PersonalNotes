@@ -9,6 +9,7 @@ import '../crypto/biometric_unlock.dart';
 import '../state/providers.dart';
 import '../storage/local_storage.dart';
 import '../util/applog.dart';
+import 'pane_widths.dart';
 import 'screens/editor_screen.dart';
 import 'screens/folders_screen.dart';
 import 'screens/notes_list.dart';
@@ -35,6 +36,9 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
   // v1.8.2: баннер «локальный режим» при запуске оболочки — 5 секунд
   bool _localBanner = false;
   Timer? _localBannerTimer;
+  // v1.9.24: пользовательские ширины панелей (перетаскиваемые разделители),
+  // сохраняются между запусками
+  PaneWidths _paneW = const PaneWidths();
 
   /// v1.4 «как Bitwarden»: native-канал «был ли телефон заблокирован и
   /// разблокирован, пока мы стояли на паузе».
@@ -50,6 +54,10 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // v1.9.24: восстановить пользовательские ширины панелей
+    PaneWidths.load().then((w) {
+      if (mounted) setState(() => _paneW = w);
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       ref.read(notesProvider.notifier).refresh();
       ref.read(orchestratorProvider).syncNow();
@@ -264,163 +272,104 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
             : null,
       ));
     }
-    // v1.9.22: альбомный телефон (ширина > высоты) — rail только с
-    // пиктограммами: подписи под иконками на ~360px высоты ломаются
-    // на переносы. Планшет в обоих режимах — подписи как раньше.
+    // v1.9.24: откат ландшафтных экспериментов (v1.9.22–23 сломали rail на
+    // Huawei-планшете) — возвращаем подписи всегда. Вместо автоширины —
+    // ПЕРЕТАСКИВАЕМЫЕ разделители: пользователь тянет полосу между
+    // панелями, ширина сохраняется и восстанавливается при запуске.
     final _sz = MediaQuery.sizeOf(context);
-    final landscapePhone = _sz.width > _sz.height && _sz.shortestSide < 600;
-    final showLabels = !landscapePhone && _sz.width < 900;
-    // v1.9.23: на альбомном телефоне 5 пунктов + хвост rail не влезают
-    // в ~360px высоты — Корзина/Настройки/О программе переезжают в
-    // тулбар, висящий НАД полем заметок (правая часть, под строкой
-    // статуса); в rail остаются Заметки/Теги/Папки.
-    final railVals = landscapePhone ? const [0, 2, 3] : const [0, 1, 2, 3, 4];
-    final railIdx = railVals.indexOf(_rail);
-    final allDests = <NavigationRailDestination>[
-      const NavigationRailDestination(
-          icon: Icon(Icons.edit_note), label: Text('Заметки')),
-      const NavigationRailDestination(
-          icon: Icon(Icons.delete_outline), label: Text('Корзина')),
-      const NavigationRailDestination(
-          icon: Icon(Icons.label_outline), label: Text('Теги')),
-      const NavigationRailDestination(
-          icon: Icon(Icons.folder_outlined), label: Text('Папки')),
-      const NavigationRailDestination(
-          icon: Icon(Icons.settings_outlined), label: Text('Настройки')),
-    ];
-    // тулбар справа над контентом: заголовок раздела + переходы, не
-    // влезавшие в rail альбомного телефона
-    final landToolbar = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
-      child: Row(
+    final railW = _paneW.rail ?? _railWidth(context);
+    final midW = _paneW.mid ??
+        (_rail == 4 ? (_sz.width >= 1000 ? 430.0 : 380.0) : 300.0);
+    return _scoped(Scaffold(
+      body: Row(
         children: [
-          Expanded(
-            child: Text(
-              switch (_rail) {
-                1 => 'Корзина',
-                2 => 'Теги',
-                3 => 'Папки',
-                4 => 'Настройки',
-                _ => 'Заметки',
-              },
-              key: const Key('land-title'),
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.titleMedium,
+          SizedBox(
+            width: railW,
+            child: NavigationRail(
+              selectedIndex: _rail,
+              onDestinationSelected: (i) => setState(() => _rail = i),
+              extended: _sz.width >= 900,
+              labelType: _sz.width >= 900
+                  ? NavigationRailLabelType.none
+                  : NavigationRailLabelType.all,
+              destinations: const [
+                NavigationRailDestination(
+                    icon: Icon(Icons.edit_note), label: Text('Заметки')),
+                NavigationRailDestination(
+                    icon: Icon(Icons.delete_outline), label: Text('Корзина')),
+                NavigationRailDestination(
+                    icon: Icon(Icons.label_outline), label: Text('Теги')),
+                NavigationRailDestination(
+                    icon: Icon(Icons.folder_outlined), label: Text('Папки')),
+                NavigationRailDestination(
+                    icon: Icon(Icons.settings_outlined),
+                    label: Text('Настройки')),
+              ],
+              trailing: Expanded(
+                child: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 16),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        // v1.6: «О программе» под Настройками rail
+                        IconButton(
+                          key: const Key('about-entry'),
+                          icon: const Icon(Icons.info_outline),
+                          tooltip: 'О программе',
+                          onPressed: () => Navigator.of(context)
+                              .push(MaterialPageRoute(
+                                  builder: (_) => const AboutScreen())),
+                        ),
+                        const SizedBox(height: 8),
+                        FloatingActionButton(
+                            heroTag: 'rail-new',
+                            onPressed: () => _createNote(wide),
+                            child: const Icon(Icons.add)),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
-          IconButton(
-            key: const Key('trash-entry'),
-            icon: Icon(
-                _rail == 1 ? Icons.delete : Icons.delete_outline),
-            tooltip: 'Корзина',
-            onPressed: () => setState(() => _rail = 1),
+          // v1.9.24: ручка ширины левого столбца (все устройства)
+          DragDividerV(
+            key: const Key('drag-rail'),
+            onDrag: (dx) => setState(() => _paneW = PaneWidths(
+                rail: ((_paneW.rail ?? railW) + dx)
+                    .clamp(PaneWidths.kRailRange.start,
+                        PaneWidths.kRailRange.end),
+                mid: _paneW.mid)),
+            onEnd: () => PaneWidths.saveRail(_paneW.rail ?? railW),
           ),
-          IconButton(
-            key: const Key('settings-entry'),
-            icon: Icon(
-                _rail == 4 ? Icons.settings : Icons.settings_outlined),
-            tooltip: 'Настройки',
-            onPressed: () => setState(() => _rail = 4),
+          // v1.9.17: «Настройки» — широкий средний столбец по умолчанию;
+          // пользовательская ширина (перетаскивание) перекрывает
+          SizedBox(width: midW, child: body),
+          // v1.9.24: ручка ширины среднего столбца (все устройства)
+          DragDividerV(
+            key: const Key('drag-mid'),
+            onDrag: (dx) => setState(() => _paneW = PaneWidths(
+                rail: _paneW.rail,
+                mid: ((_paneW.mid ?? midW) + dx)
+                    .clamp(PaneWidths.kMidRange.start,
+                        PaneWidths.kMidRange.end))),
+            onEnd: () => PaneWidths.saveMid(_paneW.mid ?? midW),
           ),
-          IconButton(
-            key: const Key('about-entry'),
-            icon: const Icon(Icons.info_outline),
-            tooltip: 'О программе',
-            onPressed: () => Navigator.of(context).push(MaterialPageRoute(
-                builder: (_) => const AboutScreen())),
+          Expanded(
+            child: _rail == 0 && _selectedId != null
+                // ключ по id: без него Flutter переиспользует старый State
+                // редактора — контент первой заметки «залипал» при выборе
+                // других (v1.9.19, планшетный режим)
+                ? EditorScreen(
+                    key: ValueKey('pane-editor-${_selectedId!}'),
+                    noteId: _selectedId!)
+                : Center(
+                    child: Text('Выберите заметку',
+                        style: Theme.of(context).textTheme.bodyMedium)),
           ),
         ],
-      ),
-    );
-    return _scoped(Scaffold(
-      body: SafeArea(
-        child: Row(
-          children: [
-            // v1.9.20: ширина rail = самый длинный пункт + пара символов;
-            // v1.9.22: в landscape — компактная ширина под иконки
-            SizedBox(
-              width: landscapePhone
-                  ? 72.0
-                  : _railWidth(context, withLabels: _sz.width < 900),
-              child: NavigationRail(
-                selectedIndex: railIdx < 0 ? null : railIdx,
-                onDestinationSelected: (i) => setState(() => _rail = railVals[i]),
-                extended: _sz.width >= 900,
-                labelType: showLabels
-                    ? NavigationRailLabelType.all
-                    : NavigationRailLabelType.none,
-                destinations: [
-                  for (final v in railVals) allDests[v]
-                ],
-                trailing: Expanded(
-                  child: Align(
-                    alignment: Alignment.bottomCenter,
-                    child: Padding(
-                      padding: const EdgeInsets.only(bottom: 16),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          // v1.6: «О программе» под Настройками rail
-                          // (в альбомном телефоне — в тулбаре справа, v1.9.23)
-                          if (!landscapePhone)
-                            IconButton(
-                              key: const Key('about-entry'),
-                              icon: const Icon(Icons.info_outline),
-                              tooltip: 'О программе',
-                              onPressed: () => Navigator.of(context)
-                                  .push(MaterialPageRoute(
-                                      builder: (_) => const AboutScreen())),
-                            ),
-                          const SizedBox(height: 8),
-                          FloatingActionButton(
-                              heroTag: 'rail-new',
-                              onPressed: () => _createNote(wide),
-                              child: const Icon(Icons.add)),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            // v1.9.23: правая часть (только телефон в альбоме) — тулбар
-            // висит над полем заметок; остальные режимы — без тулбара
-            Expanded(
-              child: Column(
-                children: [
-                  if (landscapePhone) landToolbar,
-                  Expanded(
-                    child: Row(
-              children: [
-                const VerticalDivider(width: 1),
-                // v1.9.17: «Настройки» — широкий средний столбец: у тайлов длинные
-                // заголовки/подзаголовки, на 300px они ломятся в кривые переносы.
-                SizedBox(
-                    width: _rail == 4
-                        ? (MediaQuery.sizeOf(context).width >= 1000 ? 430.0 : 380.0)
-                        : 300.0,
-                    child: body),
-                const VerticalDivider(width: 1),
-                Expanded(
-                  child: _rail == 0 && _selectedId != null
-                      // ключ по id: без него Flutter переиспользует старый State
-                      // редактора — контент первой заметки «залипал» при выборе
-                      // других (v1.9.19, планшетный режим)
-                      ? EditorScreen(
-                          key: ValueKey('pane-editor-${_selectedId!}'),
-                          noteId: _selectedId!)
-                      : Center(
-                          child: Text('Выберите заметку',
-                              style: Theme.of(context).textTheme.bodyMedium)),
-                ),
-              ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
       ),
     ));
   }
