@@ -208,11 +208,20 @@ Future<String?> selectedInstalledModel(
   }
 }
 
+/// Результат автокоррекции: текст + предупреждение, когда коррекция не
+/// состоялась (связь с LLM пропала и т.п.) — диктовка не зависит от ИИ,
+/// вставляется исходный текст, но человек должен видеть причину.
+class DictationCorrection {
+  final String text;
+  final String? warning;
+  const DictationCorrection(this.text, [this.warning]);
+}
+
 /// Автокоррекция диктовки через LLM (когда настроен и включён). Возвращает
 /// исходный текст при любой ошибке — диктовка не должна зависеть от ИИ.
-Future<String> correctDictation(
+Future<DictationCorrection> correctDictation(
     String baseUrl, String apiKey, String model, String text) async {
-  if (text.trim().isEmpty) return text;
+  if (text.trim().isEmpty) return DictationCorrection(text);
   try {
     final reply = await LlmClient().send(
       baseUrl: baseUrl,
@@ -229,10 +238,26 @@ Future<String> correctDictation(
       ],
     );
     final out = reply.text.trim();
-    if (out.isEmpty || out.length > text.length * 3 + 80) return text;
-    return out;
+    if (out.isEmpty || out.length > text.length * 3 + 80) {
+      return DictationCorrection(
+          text, 'ИИ-коррекция вернула пустой ответ — вставлен исходный текст');
+    }
+    return DictationCorrection(out);
+  } on LlmError catch (e) {
+    AppLog.i('stt', 'LLM-коррекция пропущена: $e');
+    return DictationCorrection(text, 'ИИ-коррекция не выполнена: ${_llmHint(e)}');
   } catch (e) {
     AppLog.i('stt', 'LLM-коррекция пропущена: $e');
-    return text;
+    return DictationCorrection(
+        text, 'ИИ-коррекция не выполнена — вставлен исходный текст');
   }
 }
+
+String _llmHint(LlmError e) => switch (e.kind) {
+      'offline' => 'нет связи с сервером ИИ, вставлен исходный текст',
+      'timeout' => 'сервер ИИ не ответил вовремя, вставлен исходный текст',
+      'auth' => 'ключ ИИ отклонён (401/403), вставлен исходный текст',
+      'rate' => 'лимит запросов к ИИ (429), вставлен исходный текст',
+      'server' => 'ошибка сервера ИИ (${e.status ?? ''}), вставлен исходный текст',
+      _ => 'связь с ИИ потеряна, вставлен исходный текст',
+    };

@@ -219,6 +219,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
 
   @override
   Widget build(BuildContext context) {
+    // смена модели/тумблера в настройках — переподключаемся на лету:
+    // активный STT всегда ровно один, прежний освобождается нативным слоем
+    ref.listen(sttSettingsProvider, (prev, next) {
+      if (prev?.modelId != next.modelId || prev?.enabled != next.enabled) {
+        _initStt();
+      }
+    });
     if (_loading) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
@@ -466,10 +473,21 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
   Future<void> _initStt() async {
     final notifier = ref.read(sttSettingsProvider.notifier);
     await notifier.loaded;
-    if (!ref.read(sttSettingsProvider).enabled) return;
+    if (!ref.read(sttSettingsProvider).enabled) {
+      if (mounted && (_sttAvailable || _sttModelId != null)) {
+        setState(() {
+          _sttAvailable = false;
+          _sttModelId = null;
+        });
+      }
+      return;
+    }
     final id = await selectedInstalledModel(
         _sttService!, ref.read(sttSettingsProvider).modelId);
     if (id == null || !mounted) return;
+    // смена модели: активным может быть только один STT — нативный слой
+    // при transcribe освободит прежний движок и загрузит новый; модель с
+    // диска не удаляется и остаётся доступной для обратного выбора
     setState(() {
       _sttAvailable = true;
       _sttModelId = id;
@@ -521,6 +539,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     });
     String? inserted;
     String? error;
+    String? correctionWarning;
     try {
       final stop = await ref.read(speechServiceProvider).recordStop();
       if (stop == null) {
@@ -537,8 +556,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
         if (stt.correctWithLlm && llm.configured && text.trim().isNotEmpty) {
           final apiKey = await ref.read(llmSettingsProvider.notifier).apiKey();
           if (apiKey != null && apiKey.isNotEmpty) {
-            text = await correctDictation(
+            final c = await correctDictation(
                 llm.baseUrl, apiKey, llm.model, text);
+            text = c.text;
+            if (c.warning != null) correctionWarning = c.warning;
           }
         }
         if (text.trim().isEmpty) {
@@ -580,7 +601,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
       ctl.replaceSelection(inserted);
     }
     _onChanged('');
-    _snack('Диктовка вставлена');
+    _snack(correctionWarning ?? 'Диктовка вставлена');
   }
 
   void _sttCancel() {

@@ -83,6 +83,8 @@ android {
 dependencies {
     // v1.8.0 «Хранить локально»: запись экспорта в SAF-папку (DocumentFile)
     implementation("androidx.documentfile:documentfile:1.0.1")
+    // v1.9.8: Vosk — резервная локальная STT-модель (Kaldi, офлайн)
+    implementation("com.alphacephei:vosk-android:0.3.75")
 }
 
 kotlin {

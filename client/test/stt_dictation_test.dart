@@ -163,4 +163,47 @@ void main() {
     expect(find.byKey(const Key('stt-mic')), findsNothing);
   });
 
+
+  test('correctDictation: связь с LLM мертва — исходный текст + warning',
+      () async {
+    // 127.0.0.1:9 (discard) — соединение гарантированно отказывает
+    final r = await correctDictation('http://127.0.0.1:9/v1', 'k', 'm',
+        'купить молока');
+    expect(r.text, 'купить молока');
+    expect(r.warning, isNotNull);
+    expect(r.warning, contains('вставлен исходный текст'));
+  });
+
+  test('correctDictation: пустой текст — без запроса и без warning',
+      () async {
+    final r =
+        await correctDictation('http://127.0.0.1:9/v1', 'k', 'm', '   ');
+    expect(r.text, '   ');
+    expect(r.warning, isNull);
+  });
+
+
+  testWidgets('отключение тумблера на лету — PTT-кнопка исчезает',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({'stt.enabled': true});
+    mockSpeechChannel(tester);
+    final nid = await seedNote('исходник');
+    final container = ProviderContainer(overrides: [
+      databaseProvider.overrideWithValue(db),
+      mkSessionProvider.overrideWithValue(session),
+    ]);
+    heldContainer = container;
+    addTearDown(container.dispose);
+    await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+            home: EditorScreen(noteId: nid, startEditing: true))));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('stt-mic')), findsOneWidget);
+    // пользователь выключил диктовку в настройках — редактор подхватывает
+    await container.read(sttSettingsProvider.notifier).setEnabled(false);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('stt-mic')), findsNothing);
+  });
+
 }
