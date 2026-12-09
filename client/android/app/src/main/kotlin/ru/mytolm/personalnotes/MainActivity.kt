@@ -125,10 +125,11 @@ class MainActivity : FlutterFragmentActivity() {
 
     private var keyguardManager: KeyguardManager? = null
 
-    private val keyguardListener =
-        KeyguardManager.KeyguardLockedStateListener { locked ->
-            if (locked) deviceWasLocked = true
-        }
+    // v1.9.16 (краш Huawei Android 12): ANY-поле, а не поле типа
+    // KeyguardLockedStateListener (API 33). Lamba-класс реализует этот
+    // интерфейс — его загрузка на API<33 падала с NoClassDefFoundError
+    // прямо в <init> активности, ДО всяких проверок SDK_INT.
+    private var keyguardListener: Any? = null
 
     override fun configureFlutterEngine(
         flutterEngine: io.flutter.embedding.engine.FlutterEngine) {
@@ -474,8 +475,14 @@ class MainActivity : FlutterFragmentActivity() {
         keyguardManager = km
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             try {
-                km.addKeyguardLockedStateListener(
-                    mainExecutor, keyguardListener)
+                // лисенер создаём ТОЛЬКО на API 33+: класс-лямбда этого
+                // типа неудержимо грузится и на Android 12 роняет активность
+                val listener =
+                    KeyguardManager.KeyguardLockedStateListener { locked ->
+                        if (locked) deviceWasLocked = true
+                    }
+                keyguardListener = listener
+                km.addKeyguardLockedStateListener(mainExecutor, listener)
             } catch (_: Exception) {}
         }
 
@@ -506,8 +513,9 @@ class MainActivity : FlutterFragmentActivity() {
         try { unregisterReceiver(lockReceiver) } catch (_: Exception) {}
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             try {
-                keyguardManager?.removeKeyguardLockedStateListener(
-                    keyguardListener)
+                (keyguardListener
+                        as? KeyguardManager.KeyguardLockedStateListener)
+                    ?.let { keyguardManager?.removeKeyguardLockedStateListener(it) }
             } catch (_: Exception) {}
         }
         super.onDestroy()
