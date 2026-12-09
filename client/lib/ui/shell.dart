@@ -270,85 +270,157 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
     final _sz = MediaQuery.sizeOf(context);
     final landscapePhone = _sz.width > _sz.height && _sz.shortestSide < 600;
     final showLabels = !landscapePhone && _sz.width < 900;
-    return _scoped(Scaffold(
-      body: Row(
+    // v1.9.23: на альбомном телефоне 5 пунктов + хвост rail не влезают
+    // в ~360px высоты — Корзина/Настройки/О программе переезжают в
+    // тулбар, висящий НАД полем заметок (правая часть, под строкой
+    // статуса); в rail остаются Заметки/Теги/Папки.
+    final railVals = landscapePhone ? const [0, 2, 3] : const [0, 1, 2, 3, 4];
+    final railIdx = railVals.indexOf(_rail);
+    final allDests = <NavigationRailDestination>[
+      const NavigationRailDestination(
+          icon: Icon(Icons.edit_note), label: Text('Заметки')),
+      const NavigationRailDestination(
+          icon: Icon(Icons.delete_outline), label: Text('Корзина')),
+      const NavigationRailDestination(
+          icon: Icon(Icons.label_outline), label: Text('Теги')),
+      const NavigationRailDestination(
+          icon: Icon(Icons.folder_outlined), label: Text('Папки')),
+      const NavigationRailDestination(
+          icon: Icon(Icons.settings_outlined), label: Text('Настройки')),
+    ];
+    // тулбар справа над контентом: заголовок раздела + переходы, не
+    // влезавшие в rail альбомного телефона
+    final landToolbar = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
+      child: Row(
         children: [
-          // v1.9.20: ширина rail = самый длинный пункт + пара символов;
-          // v1.9.22: в landscape — компактная ширина под иконки
-          SizedBox(
-            width: landscapePhone
-                ? 72.0
-                : _railWidth(context, withLabels: _sz.width < 900),
-            child: NavigationRail(
-            selectedIndex: _rail,
-            onDestinationSelected: (i) => setState(() => _rail = i),
-            extended: _sz.width >= 900,
-            labelType: showLabels
-                ? NavigationRailLabelType.all
-                : NavigationRailLabelType.none,
-            destinations: const [
-              NavigationRailDestination(
-                  icon: Icon(Icons.edit_note), label: Text('Заметки')),
-              NavigationRailDestination(
-                  icon: Icon(Icons.delete_outline), label: Text('Корзина')),
-              NavigationRailDestination(
-                  icon: Icon(Icons.label_outline), label: Text('Теги')),
-              NavigationRailDestination(
-                  icon: Icon(Icons.folder_outlined), label: Text('Папки')),
-              NavigationRailDestination(
-                  icon: Icon(Icons.settings_outlined), label: Text('Настройки')),
-            ],
-            trailing: Expanded(
-              child: Align(
-                alignment: Alignment.bottomCenter,
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 16),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // v1.6: «О программе» под Настройками rail
-                      IconButton(
-                        key: const Key('about-entry'),
-                        icon: const Icon(Icons.info_outline),
-                        tooltip: 'О программе',
-                        onPressed: () => Navigator.of(context)
-                            .push(MaterialPageRoute(
-                                builder: (_) => const AboutScreen())),
+          Expanded(
+            child: Text(
+              switch (_rail) {
+                1 => 'Корзина',
+                2 => 'Теги',
+                3 => 'Папки',
+                4 => 'Настройки',
+                _ => 'Заметки',
+              },
+              key: const Key('land-title'),
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+          ),
+          IconButton(
+            key: const Key('trash-entry'),
+            icon: Icon(
+                _rail == 1 ? Icons.delete : Icons.delete_outline),
+            tooltip: 'Корзина',
+            onPressed: () => setState(() => _rail = 1),
+          ),
+          IconButton(
+            key: const Key('settings-entry'),
+            icon: Icon(
+                _rail == 4 ? Icons.settings : Icons.settings_outlined),
+            tooltip: 'Настройки',
+            onPressed: () => setState(() => _rail = 4),
+          ),
+          IconButton(
+            key: const Key('about-entry'),
+            icon: const Icon(Icons.info_outline),
+            tooltip: 'О программе',
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => const AboutScreen())),
+          ),
+        ],
+      ),
+    );
+    return _scoped(Scaffold(
+      body: SafeArea(
+        child: Row(
+          children: [
+            // v1.9.20: ширина rail = самый длинный пункт + пара символов;
+            // v1.9.22: в landscape — компактная ширина под иконки
+            SizedBox(
+              width: landscapePhone
+                  ? 72.0
+                  : _railWidth(context, withLabels: _sz.width < 900),
+              child: NavigationRail(
+                selectedIndex: railIdx < 0 ? null : railIdx,
+                onDestinationSelected: (i) => setState(() => _rail = railVals[i]),
+                extended: _sz.width >= 900,
+                labelType: showLabels
+                    ? NavigationRailLabelType.all
+                    : NavigationRailLabelType.none,
+                destinations: [
+                  for (final v in railVals) allDests[v]
+                ],
+                trailing: Expanded(
+                  child: Align(
+                    alignment: Alignment.bottomCenter,
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 16),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          // v1.6: «О программе» под Настройками rail
+                          // (в альбомном телефоне — в тулбаре справа, v1.9.23)
+                          if (!landscapePhone)
+                            IconButton(
+                              key: const Key('about-entry'),
+                              icon: const Icon(Icons.info_outline),
+                              tooltip: 'О программе',
+                              onPressed: () => Navigator.of(context)
+                                  .push(MaterialPageRoute(
+                                      builder: (_) => const AboutScreen())),
+                            ),
+                          const SizedBox(height: 8),
+                          FloatingActionButton(
+                              heroTag: 'rail-new',
+                              onPressed: () => _createNote(wide),
+                              child: const Icon(Icons.add)),
+                        ],
                       ),
-                      const SizedBox(height: 8),
-                      FloatingActionButton(
-                          heroTag: 'rail-new',
-                          onPressed: () => _createNote(wide),
-                          child: const Icon(Icons.add)),
-                    ],
+                    ),
                   ),
                 ),
               ),
             ),
+            // v1.9.23: правая часть (только телефон в альбоме) — тулбар
+            // висит над полем заметок; остальные режимы — без тулбара
+            Expanded(
+              child: Column(
+                children: [
+                  if (landscapePhone) landToolbar,
+                  Expanded(
+                    child: Row(
+              children: [
+                const VerticalDivider(width: 1),
+                // v1.9.17: «Настройки» — широкий средний столбец: у тайлов длинные
+                // заголовки/подзаголовки, на 300px они ломятся в кривые переносы.
+                SizedBox(
+                    width: _rail == 4
+                        ? (MediaQuery.sizeOf(context).width >= 1000 ? 430.0 : 380.0)
+                        : 300.0,
+                    child: body),
+                const VerticalDivider(width: 1),
+                Expanded(
+                  child: _rail == 0 && _selectedId != null
+                      // ключ по id: без него Flutter переиспользует старый State
+                      // редактора — контент первой заметки «залипал» при выборе
+                      // других (v1.9.19, планшетный режим)
+                      ? EditorScreen(
+                          key: ValueKey('pane-editor-${_selectedId!}'),
+                          noteId: _selectedId!)
+                      : Center(
+                          child: Text('Выберите заметку',
+                              style: Theme.of(context).textTheme.bodyMedium)),
+                ),
+              ],
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-          const VerticalDivider(width: 1),
-          // v1.9.17: «Настройки» — широкий средний столбец: у тайлов длинные
-          // заголовки/подзаголовки, на 300px они ломятся в кривые переносы.
-          SizedBox(
-              width: _rail == 4
-                  ? (MediaQuery.sizeOf(context).width >= 1000 ? 430.0 : 380.0)
-                  : 300.0,
-              child: body),
-          const VerticalDivider(width: 1),
-          Expanded(
-            child: _rail == 0 && _selectedId != null
-                // ключ по id: без него Flutter переиспользует старый State
-                // редактора — контент первой заметки «залипал» при выборе
-                // других (v1.9.19, планшетный режим)
-                ? EditorScreen(
-                    key: ValueKey('pane-editor-${_selectedId!}'),
-                    noteId: _selectedId!)
-                : Center(
-                    child: Text('Выберите заметку',
-                        style: Theme.of(context).textTheme.bodyMedium)),
-          ),
-        ],
+          ],
+        ),
       ),
     ));
   }
