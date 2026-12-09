@@ -136,17 +136,26 @@ class SttSettings {
 
   /// автокоррекция текста диктовки через подключённый LLM
   final bool correctWithLlm;
+
+  /// выбор модели зафиксирован («По умолчанию»): смена возможна только
+  /// после «Смена модели» — защита от случайного переключения движка
+  final bool modelLocked;
   const SttSettings(
       {required this.enabled,
       required this.modelId,
-      required this.correctWithLlm});
+      required this.correctWithLlm,
+      this.modelLocked = true});
 
   SttSettings copyWith(
-          {bool? enabled, String? modelId, bool? correctWithLlm}) =>
+          {bool? enabled,
+          String? modelId,
+          bool? correctWithLlm,
+          bool? modelLocked}) =>
       SttSettings(
           enabled: enabled ?? this.enabled,
           modelId: modelId ?? this.modelId,
-          correctWithLlm: correctWithLlm ?? this.correctWithLlm);
+          correctWithLlm: correctWithLlm ?? this.correctWithLlm,
+          modelLocked: modelLocked ?? this.modelLocked);
 }
 
 class SttSettingsNotifier extends StateNotifier<SttSettings> {
@@ -160,6 +169,7 @@ class SttSettingsNotifier extends StateNotifier<SttSettings> {
   static const _kEnabled = 'stt.enabled';
   static const _kModel = 'stt.model';
   static const _kCorrect = 'stt.correct_llm';
+  static const _kModelLocked = 'stt.model_locked';
 
   Future<SharedPreferences> get _prefs => SharedPreferences.getInstance();
 
@@ -169,6 +179,7 @@ class SttSettingsNotifier extends StateNotifier<SttSettings> {
       enabled: p.getBool(_kEnabled) ?? false,
       modelId: p.getString(_kModel) ?? 'gigaam-v3-ctc',
       correctWithLlm: p.getBool(_kCorrect) ?? false,
+      modelLocked: p.getBool(_kModelLocked) ?? true,
     );
   }
 
@@ -185,6 +196,13 @@ class SttSettingsNotifier extends StateNotifier<SttSettings> {
   Future<void> setCorrectWithLlm(bool v) async {
     (await _prefs).setBool(_kCorrect, v);
     state = state.copyWith(correctWithLlm: v);
+  }
+
+  /// «Смена модели» — разблокировать выбор; «По умолчанию» — зафиксировать
+  /// выбранную модель как рабочую и снова блокировать.
+  Future<void> setModelLocked(bool v) async {
+    (await _prefs).setBool(_kModelLocked, v);
+    state = state.copyWith(modelLocked: v);
   }
 }
 

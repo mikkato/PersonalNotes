@@ -221,18 +221,57 @@ class _SttSettingsScreenState extends ConsumerState<SttSettingsScreen> {
                         key: Key('stt-choose-${m.id}'),
                         dense: true,
                         contentPadding: EdgeInsets.zero,
-                        title: const Text('Использовать эту модель',
-                            style: TextStyle(fontSize: 13)),
+                        title: Text(
+                            m.id == stt.modelId && stt.modelLocked
+                                ? 'Рабочая модель (зафиксирована)'
+                                : 'Использовать эту модель',
+                            style: const TextStyle(fontSize: 13)),
                         value: m.id,
                         groupValue: stt.modelId,
-                        onChanged: (v) => ref
-                            .read(sttSettingsProvider.notifier)
-                            .setModel(v!),
+                        // выбор активен только в режиме смены модели —
+                        // случайное переключение движка исключено
+                        onChanged: stt.modelLocked
+                            ? null
+                            : (v) => ref
+                                .read(sttSettingsProvider.notifier)
+                                .setModel(v!),
                       ),
                   ],
                 ),
               ),
             ),
+          // замок выбора: «По умолчанию» фиксирует выбранную модель и
+          // блокирует radio; «Смена модели» разблокирует. Скачивание и
+          // удаление доступны всегда — блокируется только выбор.
+          Row(
+            children: [
+              Expanded(
+                child: stt.modelLocked
+                    ? FilledButton.tonal(
+                        key: const Key('stt-unlock'),
+                        onPressed: () => ref
+                            .read(sttSettingsProvider.notifier)
+                            .setModelLocked(false),
+                        child: const Text('Смена модели'))
+                    : FilledButton(
+                        key: const Key('stt-lock'),
+                        onPressed: () => ref
+                            .read(sttSettingsProvider.notifier)
+                            .setModelLocked(true),
+                        child: const Text('По умолчанию')),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  stt.modelLocked
+                      ? 'выбор заблокирован: рабочая модель зафиксирована'
+                      : 'выберите модель и закрепите «По умолчанию»',
+                  key: const Key('stt-lock-hint'),
+                  style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                ),
+              ),
+            ],
+          ),
           const Divider(),
           SwitchListTile(
             key: const Key('stt-correct-llm'),

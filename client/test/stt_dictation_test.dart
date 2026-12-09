@@ -18,6 +18,7 @@ import 'package:personalnotes/db/dao.dart';
 import 'package:personalnotes/db/database.dart';
 import 'package:personalnotes/state/providers.dart';
 import 'package:personalnotes/speech/stt.dart';
+import 'package:personalnotes/speech/stt_settings_screen.dart';
 import 'package:personalnotes/ui/screens/editor_screen.dart';
 import 'package:re_editor/re_editor.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -204,6 +205,38 @@ void main() {
     await container.read(sttSettingsProvider.notifier).setEnabled(false);
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('stt-mic')), findsNothing);
+  });
+
+
+  testWidgets('замок выбора: locked — radio неактивны; unlock → смена '
+      'модели; «По умолчанию» — фиксирует и блокирует', (tester) async {
+    SharedPreferences.setMockInitialValues({'stt.enabled': true});
+    mockSpeechChannel(tester);
+    final container = ProviderContainer(overrides: [
+      databaseProvider.overrideWithValue(db),
+      mkSessionProvider.overrideWithValue(session),
+    ]);
+    heldContainer = container;
+    addTearDown(container.dispose);
+    // экран настроек диктовки требует канал pn/speech — уже замокан
+    await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: SttSettingsScreen())));
+    await tester.pumpAndSettle();
+    // по умолчанию замок закрыт
+    expect(container.read(sttSettingsProvider).modelLocked, isTrue);
+    final radio = find.byKey(const Key('stt-choose-gigaam-v3-ctc'));
+    expect(tester.widget<RadioListTile<String>>(radio).onChanged, isNull);
+    // «Смена модели» — radio активны
+    await tester.tap(find.byKey(const Key('stt-unlock')));
+    await tester.pumpAndSettle();
+    expect(
+        tester.widget<RadioListTile<String>>(radio).onChanged, isNotNull);
+    // «По умолчанию» — снова блок
+    await tester.tap(find.byKey(const Key('stt-lock')));
+    await tester.pumpAndSettle();
+    expect(container.read(sttSettingsProvider).modelLocked, isTrue);
+    expect(tester.widget<RadioListTile<String>>(radio).onChanged, isNull);
   });
 
 }
