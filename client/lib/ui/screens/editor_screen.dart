@@ -331,52 +331,72 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                 ),
               ),
             Expanded(
-              child: (!_editing || _preview)
-                  ? SelectionArea(
-                      // v1.6.1: в просмотре заметка рендерится как markdown и
-                      // текст выделяется жестом/долгим тапом — контекстное
-                      // меню Flutter даёт «Копировать» для выделенного фрагмента.
-                      key: const Key('note-view-select'),
-                      child: SingleChildScrollView(
-                        key: const Key('note-view'),
-                        restorationId: 'editorPreview/${widget.noteId}',
-                        padding: const EdgeInsets.all(16),
-                        child: MarkdownBody(
-                            data: _ctl.text, selectable: true),
-                      ),
-                    )
-                  : CodeEditor(
-                      controller: _ctl,
-                      onChanged: (_) => _onChanged(''),
-                      readOnly: false,
-                      wordWrap: false,
-                      indicatorBuilder: (context, editingController,
-                              chunkController, notifier) =>
-                          Row(children: [
-                        DefaultCodeLineNumber(
-                          controller: editingController,
-                          notifier: notifier,
+              child: Stack(
+                children: [
+                  (!_editing || _preview)
+                      ? SelectionArea(
+                          // v1.6.1: в просмотре заметка рендерится как markdown и
+                          // текст выделяется жестом/долгим тапом — контекстное
+                          // меню Flutter даёт «Копировать» для выделенного фрагмента.
+                          key: const Key('note-view-select'),
+                          child: SingleChildScrollView(
+                            key: const Key('note-view'),
+                            restorationId: 'editorPreview/${widget.noteId}',
+                            padding: const EdgeInsets.all(16),
+                            child: MarkdownBody(
+                                data: _ctl.text, selectable: true),
+                          ),
+                        )
+                      : CodeEditor(
+                          controller: _ctl,
+                          onChanged: (_) => _onChanged(''),
+                          readOnly: false,
+                          wordWrap: false,
+                          indicatorBuilder: (context, editingController,
+                                  chunkController, notifier) =>
+                              Row(children: [
+                            DefaultCodeLineNumber(
+                              controller: editingController,
+                              notifier: notifier,
+                            ),
+                            DefaultCodeChunkIndicator(
+                                width: 20,
+                                controller: chunkController,
+                                notifier: notifier),
+                          ]),
+                          style: CodeEditorStyle(
+                            fontSize: 15,
+                            fontFamily: 'monospace',
+                            textColor: cs.onSurface,
+                            cursorColor: cs.primary,
+                            backgroundColor: cs.surface,
+                            codeTheme: CodeHighlightTheme(
+                              languages: {
+                                'pn-note': CodeHighlightThemeMode(
+                                    mode: _pnNoteLang())
+                              },
+                              theme:
+                                  dark ? atomOneDarkTheme : atomOneLightTheme,
+                            ),
+                          ),
                         ),
-                        DefaultCodeChunkIndicator(
-                            width: 20,
-                            controller: chunkController,
-                            notifier: notifier),
-                      ]),
-                      style: CodeEditorStyle(
-                        fontSize: 15,
-                        fontFamily: 'monospace',
-                        textColor: cs.onSurface,
-                        cursorColor: cs.primary,
-                        backgroundColor: cs.surface,
-                        codeTheme: CodeHighlightTheme(
-                          languages: {
-                            'pn-note':
-                                CodeHighlightThemeMode(mode: _pnNoteLang())
-                          },
-                          theme: dark ? atomOneDarkTheme : atomOneLightTheme,
-                        ),
+                  // v1.9.8: плавающая PTT-кнопка — справа внизу НАД полем
+                  // редактора, появляется только когда диктовка активна
+                  // (включена + модель установлена) и идёт правка.
+                  if (_sttAvailable && _editing && !_preview)
+                    Positioned(
+                      right: 12,
+                      bottom: 12,
+                      child: _PttButton(
+                        recording: _sttRecording,
+                        busy: _sttBusy,
+                        amplitude: _sttAmp,
+                        onPressStart: _sttPressStart,
+                        onPressEnd: _sttPressEnd,
                       ),
                     ),
+                ],
+              ),
             ),
             // v1.7.7: строка статуса заметки — размер/строки/символы +
             // определённый по содержанию формат (plain / markdown).
@@ -391,18 +411,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
             // AnimatedPadding(viewInsets.bottom), 48dp row of 40dp icons.
             // v1.4: toolbar only in the editing mode (view = clean screen).
             if (_editing && !_preview) ...[
-              if (_sttVisible)
-                _DictationBar(
-                  recording: _sttRecording,
-                  busy: _sttBusy,
-                  amplitude: _sttAmp,
-                  onPressStart: _sttPressStart,
-                  onPressEnd: _sttPressEnd,
-                  onCancel: () => setState(() {
-                    _sttVisible = false;
-                    _sttCancel();
-                  }),
-                ),
               _MarkdownToolbar(
                 onWrap: (mark) => _applyMark(mark),
                 onHeading: _heading,
@@ -410,7 +418,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                 onList: () => _insertPrefix('- '),
                 onCheck: () => _insertPrefix('- [ ] '),
                 onPaste: _pasteClipboard,
-                onDictate: _sttAvailable ? _sttToggleBar : null,
               ),
             ],
           ],
@@ -447,8 +454,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
   String? _sttModelId;
   SpeechService? _sttService;
 
-  /// оверлей диктовки показан / идёт запись / идёт расшифровка
-  bool _sttVisible = false;
+  /// идёт запись / идёт расшифровка
   bool _sttRecording = false;
   bool _sttBusy = false;
   double _sttAmp = 0;
@@ -480,18 +486,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
         duration: const Duration(seconds: 3)));
   }
 
-  /// тап по микрофону тулбара — показать строку диктовки
-  void _sttToggleBar() => setState(() {
-        _sttVisible = !_sttVisible;
-        if (!_sttVisible) _sttCancel();
-      });
-
   Future<void> _sttPressStart() async {
     if (_sttRecording || _sttBusy) return;
     try {
       await ref.read(speechServiceProvider).recordStart();
     } catch (e) {
-      setState(() => _sttVisible = false);
       _snack('Микрофон не открылся: $e');
       return;
     }
@@ -550,7 +549,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
       }
     } catch (e) {
       AppLog.e('stt', 'dictation failed: $e');
-      error = e is StateError ? e.message : 'Распознавание не удалось';
+      // нативная причина обязательна: без неё «Распознавание не удалось»
+      // нечем диагностировать (transcribe падает и на missing file, и на
+      // released recognizer, и на битой модели)
+      if (e is PlatformException) {
+        error = 'Распознавание не удалось: ${e.message ?? e.code}';
+      } else {
+        error = e is StateError
+            ? e.message
+            : 'Распознавание не удалось: ${e.toString()}';
+      }
     } finally {
       if (mounted) setState(() => _sttBusy = false);
     }
@@ -572,7 +580,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
       ctl.replaceSelection(inserted);
     }
     _onChanged('');
-    setState(() => _sttVisible = false);
     _snack('Диктовка вставлена');
   }
 
@@ -763,7 +770,6 @@ class _MarkdownToolbar extends StatelessWidget {
   final VoidCallback onList;
   final VoidCallback onCheck;
   final VoidCallback? onPaste;
-  final VoidCallback? onDictate;
   const _MarkdownToolbar({
     required this.onWrap,
     required this.onHeading,
@@ -771,7 +777,6 @@ class _MarkdownToolbar extends StatelessWidget {
     required this.onList,
     required this.onCheck,
     this.onPaste,
-    this.onDictate,
   });
 
   @override
@@ -804,8 +809,6 @@ class _MarkdownToolbar extends StatelessWidget {
                 _btn(Icons.checklist, 'Чек-лист', onCheck, cs),
                 if (onPaste != null)
                   _btn(Icons.content_paste, 'Вставить', onPaste!, cs),
-                if (onDictate != null)
-                  _btn(Icons.mic_none, 'Диктовка', onDictate!, cs),
               ],
             ),
           ),
@@ -827,109 +830,84 @@ class _MarkdownToolbar extends StatelessWidget {
   }
 }
 
-/// v1.9.7: строка push-to-talk диктовки (механика VoiceInput/hold из
-/// Fieldpilot): держи кнопку — идёт запись, отпусти — текст в заметку.
-/// Короткий тап (отпустил раньше старта) — отмена. Отмена — крестиком.
-class _DictationBar extends StatefulWidget {
+/// v1.9.8: плавающая PTT-кнопка над полем редактора (справа внизу).
+/// Держать — запись, отпустить — расшифровка и вставка (механика hold из
+/// Fieldpilot). Пульсирует по громкости; короткий тап — подсказка.
+class _PttButton extends StatefulWidget {
   final bool recording;
   final bool busy;
   final double amplitude;
   final Future<void> Function() onPressStart;
   final Future<void> Function() onPressEnd;
-  final VoidCallback onCancel;
-  const _DictationBar({
+  const _PttButton({
     this.recording = false,
     this.busy = false,
     required this.amplitude,
     required this.onPressStart,
     required this.onPressEnd,
-    required this.onCancel,
   });
 
   @override
-  State<_DictationBar> createState() => _DictationBarState();
+  State<_PttButton> createState() => _PttButtonState();
 }
 
-class _DictationBarState extends State<_DictationBar> {
+class _PttButtonState extends State<_PttButton> {
   bool _held = false;
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     // amplitude -> визуальный радиус пульсации
-    final scale = 1.0 + (widget.amplitude.clamp(0.0, 1.0)) * 0.6;
-    return Container(
-      key: const Key('stt-bar'),
-      color: cs.surfaceContainerHighest,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      child: Row(
-        children: [
-          IconButton(
-            key: const Key('stt-cancel'),
-            icon: const Icon(Icons.close),
-            tooltip: 'Отмена',
-            onPressed: widget.busy ? null : widget.onCancel,
-          ),
-          Expanded(
-            child: Text(
-              widget.busy
-                  ? 'Распознавание…'
-                  : _held || widget.recording
-                      ? 'Говорите… (держите кнопку)'
-                      : 'Держите кнопку и говорите',
-              key: const Key('stt-status'),
-              style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          if (widget.busy)
-            const SizedBox(
-                width: 28, height: 28,
-                child: CircularProgressIndicator(strokeWidth: 2.5))
-          else
-            Semantics(
-              button: true,
-              label: 'Микрофон',
-              child: GestureDetector(
-                key: const Key('stt-mic'),
-                onLongPressStart: (_) {
-                  _held = true;
-                  setState(() {});
-                  widget.onPressStart();
-                },
-                onLongPressEnd: (_) {
-                  if (!_held) return;
-                  _held = false;
-                  widget.onPressEnd();
-                  setState(() {});
-                },
-                // короткий тап — тоже старт+стоп (даёт «слишком коротко»)
-                onTap: () async {
-                  await widget.onPressStart();
-                  await widget.onPressEnd();
-                },
-                child: AnimatedScale(
-                  duration: const Duration(milliseconds: 120),
-                  scale: _held ? scale : 1.0,
-                  child: Container(
-                    width: 48,
-                    height: 48,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: _held ? cs.error : cs.primaryContainer,
-                    ),
-                    child: Icon(
-                      _held ? Icons.mic : Icons.mic_none,
-                      color: _held
-                          ? cs.onError
-                          : cs.onPrimaryContainer,
-                    ),
-                  ),
-                ),
+    final scale = 1.0 + (widget.amplitude.clamp(0.0, 1.0)) * 0.35;
+    return Semantics(
+      button: true,
+      label: 'Диктовка',
+      child: GestureDetector(
+        key: const Key('stt-mic'),
+        onLongPressStart: (_) {
+          _held = true;
+          setState(() {});
+          widget.onPressStart();
+        },
+        onLongPressEnd: (_) {
+          if (!_held) return;
+          _held = false;
+          widget.onPressEnd();
+          setState(() {});
+        },
+        // короткий тап — старт+стоп (даёт «слишком коротко») либо подсказка
+        onTap: widget.recording || widget.busy
+            ? null
+            : () async {
+                await widget.onPressStart();
+                await widget.onPressEnd();
+              },
+        child: AnimatedScale(
+          duration: const Duration(milliseconds: 120),
+          scale: _held ? scale : 1.0,
+          child: Material(
+            elevation: 3,
+            shape: const CircleBorder(),
+            color: _held ? cs.error : cs.primaryContainer,
+            child: SizedBox(
+              width: 56,
+              height: 56,
+              child: Center(
+                child: widget.busy
+                    ? SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2.5,
+                            color: cs.onPrimaryContainer))
+                    : Icon(
+                        _held ? Icons.mic : Icons.mic_none,
+                        color: _held ? cs.onError : cs.onPrimaryContainer,
+                      ),
               ),
             ),
-        ],
+          ),
+        ),
       ),
     );
   }

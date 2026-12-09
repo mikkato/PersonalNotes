@@ -109,8 +109,12 @@ class SpeechService {
       await channel.invokeMethod<double>('amplitude') ?? 0;
 
   Future<String> transcribe(String path, String modelId) async {
-    final r = await channel.invokeMapMethod<String, dynamic>(
-        'transcribe', {'path': path, 'modelId': modelId});
+    // первый вызов включает загрузку 120-МБ модели (~15 с на медленной
+    // флеш) + само распознавание — дефолтных 60 с канала не хватает
+    final r = await channel
+        .invokeMapMethod<String, dynamic>(
+            'transcribe', {'path': path, 'modelId': modelId})
+        .timeout(const Duration(minutes: 5));
     return r?['text'] as String? ?? '';
   }
 }

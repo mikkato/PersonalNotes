@@ -1,5 +1,5 @@
-// v1.9.7: диктовка — push-to-talk в редакторе: микрофон в тулбаре появляется
-// только при enabled+модель, hold-жест → запись → транскрипция → вставка.
+// v1.9.8: диктовка — плавающая PTT-кнопка над полем редактора, видна только
+// при enabled+установленной модели; hold → запись → транскрипция → вставка.
 library;
 
 import 'dart:convert';
@@ -125,33 +125,28 @@ void main() {
         container: container, child: MaterialApp(home: child));
   }
 
-  testWidgets('диктовка выключена — микрофона в тулбаре нет', (tester) async {
+  testWidgets('диктовка выключена — плавающей PTT-кнопки нет', (tester) async {
     SharedPreferences.setMockInitialValues({});
     mockSpeechChannel(tester);
     final nid = await seedNote('исходник');
     await tester.pumpWidget(app(EditorScreen(noteId: nid, startEditing: true)));
     await tester.pumpAndSettle();
-    expect(find.byIcon(Icons.mic_none), findsNothing);
+    expect(find.byKey(const Key('stt-mic')), findsNothing);
   });
 
-  testWidgets('включена + модель: микрофон есть; hold → вставка расшифровки',
+  testWidgets('включена + модель: PTT-кнопка над полем; hold → вставка',
       (tester) async {
     SharedPreferences.setMockInitialValues({'stt.enabled': true});
     mockSpeechChannel(tester, transcribed: 'купить молока');
     final nid = await seedNote('');
     await tester.pumpWidget(app(EditorScreen(noteId: nid, startEditing: true)));
     await tester.pumpAndSettle();
-    // микрофон появился
-    expect(find.byIcon(Icons.mic_none), findsOneWidget);
-    // тап по нему — строка push-to-talk
-    await tester.tap(find.byIcon(Icons.mic_none));
-    await tester.pump();
-    expect(find.byKey(const Key('stt-bar')), findsOneWidget);
+    // плавающая кнопка появилась над канвой редактора
+    expect(find.byKey(const Key('stt-mic')), findsOneWidget);
     // hold: старт записи → отпускание → транскрипция → вставка
     final gesture = await tester.startGesture(
         tester.getCenter(find.byKey(const Key('stt-mic'))));
     await tester.pump(const Duration(milliseconds: 700));
-    expect(find.byKey(const Key('stt-status')), findsOneWidget);
     await gesture.up();
     await tester.pumpAndSettle();
     final ctl =
@@ -159,22 +154,13 @@ void main() {
     expect(ctl.text, contains('купить молока'));
   });
 
-  testWidgets('отмена до записи — строка закрыта, текст не тронут',
-      (tester) async {
+  testWidgets('нет установленной модели — PTT-кнопки нет', (tester) async {
     SharedPreferences.setMockInitialValues({'stt.enabled': true});
-    mockSpeechChannel(tester, transcribed: 'не должно появиться');
+    mockSpeechChannel(tester, installed: false);
     final nid = await seedNote('исходник');
     await tester.pumpWidget(app(EditorScreen(noteId: nid, startEditing: true)));
     await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.mic_none));
-    await tester.pump();
-    expect(find.byKey(const Key('stt-bar')), findsOneWidget);
-    await tester.tap(find.byKey(const Key('stt-cancel')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('stt-bar')), findsNothing);
-    final ctl =
-        tester.widget<CodeEditor>(find.byType(CodeEditor)).controller!;
-    expect(ctl.text, contains('исходник'));
-    expect(ctl.text, isNot(contains('не должно появиться')));
+    expect(find.byKey(const Key('stt-mic')), findsNothing);
   });
+
 }
