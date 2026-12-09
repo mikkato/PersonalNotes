@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../crypto/kit.dart';
 import '../../util/applog.dart';
 import '../user_error.dart';
+import '../snack.dart';
 
 /// Recovery Kit screen (RECOVERY_KIT_DESIGN D6).
 ///
@@ -171,7 +172,7 @@ class _KitScreenState extends State<KitScreen> {
                         onTap: () {
                           HapticFeedback.selectionClick();
                           Clipboard.setData(ClipboardData(text: kit.codes[i]));
-                          ScaffoldMessenger.of(context).showSnackBar(
+                          ScaffoldMessenger.of(context).showPnSnack(
                               SnackBar(
                                   content: Text('Код ${i + 1} скопирован'),
                                   duration:

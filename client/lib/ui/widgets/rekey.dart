@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../crypto/rekey.dart';
 import '../../state/providers.dart';
+import '../snack.dart';
 
 /// v1.7.8: баннер «Не читается текущим ключом» + кнопка «Расшифровать».
 /// Показывается на главном экране ровно когда в списке есть хотя бы одна
@@ -174,7 +175,7 @@ class _RekeyDialogState extends ConsumerState<_RekeyDialog> {
                     Navigator.of(context).pop();
                     ScaffoldMessenger.of(context)
                       ..clearSnackBars()
-                      ..showSnackBar(const SnackBar(
+                      ..showPnSnack(const SnackBar(
                           key: Key('rekey-done-snackbar'),
                           content: Text('Заметки расшифрованы')));
                   },

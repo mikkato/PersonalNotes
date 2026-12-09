@@ -18,6 +18,7 @@ import '../widgets/disk_settings.dart';
 import '../widgets/rekey.dart';
 import '../widgets/tag_chips.dart';
 import 'ai_duplicates_screen.dart';
+import '../snack.dart';
 
 /// Brief dp/sp table (FROZEN): row 68dp min / gutter 16 / sticky header 32 /
 /// title 15sp w600 / preview 13sp / meta 12sp.
@@ -73,7 +74,7 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
     );
     final messenger = ScaffoldMessenger.of(context);
     messenger.clearSnackBars(); // старый банер не должен переживать новый
-    messenger.showSnackBar(bar);
+    messenger.showPnSnack(bar);
     // Страховка: ровно через 2 с (плюс анимация) гасим банер явно, если с тех
     // пор новых банеров не показывали. Работает даже когда таймер самого
     // ScaffoldMessenger сбрасывается перестройками оверлея.

@@ -7,6 +7,7 @@ import '../llm/llm_settings.dart';
 import '../state/providers.dart';
 import '../util/applog.dart';
 import 'stt.dart';
+import '../ui/snack.dart';
 
 /// v1.9.7: «Диктовка» — включение, выбор/скачивание STT-модели, опция
 /// LLM-коррекции. Скачивание — с живым прогрессом (канал pn/speech),
@@ -124,7 +125,7 @@ class _SttSettingsScreenState extends ConsumerState<SttSettingsScreen> {
                     await ref.read(speechServiceProvider).micPermission();
                 if (!granted) {
                   if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                    ScaffoldMessenger.of(context).showPnSnack(const SnackBar(
                         key: Key('stt-mic-denied'),
                         content: Text(
                             'Разрешение на микрофон не выдано — диктовка '

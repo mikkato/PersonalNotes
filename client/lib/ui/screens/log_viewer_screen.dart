@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../util/applog.dart';
+import '../snack.dart';
 
 class LogViewerScreen extends StatefulWidget {
   const LogViewerScreen({super.key});
@@ -56,7 +57,7 @@ class _LogViewerScreenState extends State<LogViewerScreen> {
           subject: 'PersonalNotes журнал $stamp');
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
+        ScaffoldMessenger.of(context).showPnSnack(
             SnackBar(content: Text('Не удалось сохранить: $e')));
       }
     }
@@ -75,7 +76,7 @@ class _LogViewerScreenState extends State<LogViewerScreen> {
             onPressed: () async {
               await Clipboard.setData(ClipboardData(text: AppLog.dump()));
               if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
+                ScaffoldMessenger.of(context).showPnSnack(
                     const SnackBar(content: Text('Журнал скопирован')));
               }
             },

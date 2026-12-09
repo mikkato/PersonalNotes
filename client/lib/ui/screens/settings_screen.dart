@@ -24,6 +24,7 @@ import 'duplicates_screen.dart';
 import 'local_storage_screen.dart';
 import 'log_viewer_screen.dart';
 import 'export_screen.dart';
+import '../snack.dart';
 
 /// v1.2 ФИЧА 7: двухшаговое подтверждение зачистки — предупреждение + ручной
 /// ввод слова ОЧИСТИТЬ (защита от случайного тапа).
@@ -121,7 +122,7 @@ class BiometricUnlockTile extends ConsumerWidget {
       AppLog.e('ui', 'biometric toggle failed: $e');
       if (context.mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(userError(e))));
+            .showPnSnack(SnackBar(content: Text(userError(e))));
       }
       return;
     }
@@ -425,13 +426,13 @@ class SettingsScreen extends ConsumerWidget {
                   AppLog.i('auth',
                       'локальный режим включён из настроек — сеть отключена');
                   ref.invalidate(localOnlyProvider);
-                  messenger.showSnackBar(const SnackBar(
+                  messenger.showPnSnack(const SnackBar(
                       key: Key('local-mode-enabled-snackbar'),
                       content: Text(
                           'Локальный режим включён — синхронизация выключена')));
                 } catch (e) {
                   AppLog.e('auth', e);
-                  messenger.showSnackBar(SnackBar(
+                  messenger.showPnSnack(SnackBar(
                       content: Text('Не удалось включить: ${userError(e)}')));
                 }
               },
@@ -466,7 +467,7 @@ class SettingsScreen extends ConsumerWidget {
               final session = ref.read(mkSessionProvider);
               if (session.mk == null) await session.restore();
               if (session.mk == null) {
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                ScaffoldMessenger.of(context).showPnSnack(const SnackBar(
                     content: Text('Нужна разблокировка (пароль)')));
                 return;
               }
@@ -478,7 +479,7 @@ class SettingsScreen extends ConsumerWidget {
               } catch (e) {
                 AppLog.e('ui', 'import parse failed: $e');
                 if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                  ScaffoldMessenger.of(context).showPnSnack(const SnackBar(
                       key: Key('import-snackbar'),
                       content: Text('Файл не похож на снимок PersonalNotes')));
                 }
@@ -490,7 +491,7 @@ class SettingsScreen extends ConsumerWidget {
                   'импорт JSON: +${r.added} новых, ~${r.updated} обновлено, пропущено ${r.skipped}');
               await ref.read(notesProvider.notifier).refresh();
               if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                ScaffoldMessenger.of(context).showPnSnack(SnackBar(
                     key: const Key('import-snackbar'),
                     content: Text('Импортировано ${r.imported} '
                         '(новых ${r.added}, обновлено ${r.updated}), '
@@ -573,7 +574,7 @@ class SettingsScreen extends ConsumerWidget {
               tokenCtl.dispose();
               ref.read(orchestratorProvider).syncNow();
               if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                ScaffoldMessenger.of(context).showPnSnack(const SnackBar(
                     key: Key('disk-settings-snackbar'),
                     content: Text('Настройки Яндекс.Диска сохранены')));
               }
@@ -597,7 +598,7 @@ class SettingsScreen extends ConsumerWidget {
               AppLog.i('wipe', 'локальная база очищена (заметки/корзина/FTS; ключи целы)');
               await ref.read(notesProvider.notifier).refresh();
               if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                ScaffoldMessenger.of(context).showPnSnack(const SnackBar(
                     key: Key('wipe-snackbar'),
                     content: Text('Локальная база очищена')));
               }
@@ -690,7 +691,7 @@ Future<void> _importAnyFile(BuildContext context, WidgetRef ref) async {
   if (path == null || !context.mounted) return;
   void sn(String msg) {
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+    ScaffoldMessenger.of(context).showPnSnack(SnackBar(
         key: const Key('import-file-snackbar'), content: Text(msg)));
   }
 

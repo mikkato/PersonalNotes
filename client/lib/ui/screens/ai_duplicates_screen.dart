@@ -12,6 +12,7 @@ import '../../state/providers.dart';
 import '../../util/applog.dart';
 import 'editor_screen.dart';
 import 'notes_list.dart' show moveToTrash;
+import '../snack.dart';
 
 /// v1.9.12 «Умные дубликаты»: черновой локальный поиск + подтверждение ИИ.
 /// Действия: удалить лишние при ПОЛНОМ совпадении; слить — ИИ собирает новую
@@ -147,13 +148,51 @@ class _AiDuplicatesScreenState extends ConsumerState<AiDuplicatesScreen> {
     _toast('Копии убраны в корзину');
   }
 
-  /// Слияние: новая заметка из собранного ИИ текста, оригиналы — в корзину.
-  Future<void> _merge(DupGroup g) async {
-    final merged = g.merged;
-    if (merged == null) {
-      _toast('ИИ не собрал слитый текст — попробуй пересчитать');
-      return;
+  /// Хелпер ИИ-вызова из состояния экрана.
+  Future<String?> _llmCall(String system, String user) async {
+    final llm = ref.read(llmClientProvider);
+    if (llm == null) return null;
+    final settings = ref.read(llmSettingsProvider);
+    final key = await ref.read(llmSettingsProvider.notifier).apiKey() ?? '';
+    try {
+      final reply = await llm.send(
+          baseUrl: settings.baseUrl,
+          apiKey: key,
+          model: settings.model,
+          system: system,
+          messages: [
+            {'role': 'user', 'content': user}
+          ],
+          temperature: 0,
+          maxTokens: 4000);
+      return reply.text;
+    } catch (e) {
+      AppLog.e('dedup', 'ИИ-вызов не удался: $e');
+      return null;
     }
+  }
+
+  /// Слияние: ИИ собирает новую заметку из неповторяющегося, оригиналы — в
+  /// корзину. Если слитый текст не собран заранее (или это полное
+  /// совпадение и ИИ его не просили), собираем ЛЕНИВО прямо сейчас.
+  Future<void> _merge(DupGroup g) async {
+    var merged = g.merged;
+    if (merged == null) {
+      setState(() => _busy = true);
+      merged = await mergeGroupWithLlm(g.ids, (id) {
+        final n = ref.read(notesProvider).allLive[id];
+        return n?.text ?? '';
+      }, _llmCall);
+      if (!mounted) return;
+      setState(() => _busy = false);
+      if (merged == null) {
+        _toast('ИИ не собрал слитый текст — проверь доступность ИИ и '
+            'нажми «Пересчитать»');
+        return;
+      }
+      setState(() => g.merged = merged);
+    }
+    final text = merged; // non-null после проверки выше
     final notes = ref.read(notesProvider).allLive;
     final originals = g.ids.map((id) => notes[id]).whereType<NoteRow>().toList();
     final ok = await showDialog<bool>(
@@ -165,9 +204,9 @@ class _AiDuplicatesScreenState extends ConsumerState<AiDuplicatesScreen> {
           child: SingleChildScrollView(
               child: Text(
                   'Будет создана новая заметка с объединённым содержанием '
-                  '(${merged.length} симв.). Оригиналы (${originals.length}) '
+                  '(${text.length} симв.). Оригиналы (${originals.length}) '
                   'уйдут в корзину — удалишь сам, если что-то потерялось.\n\n'
-                  'Предпросмотр:\n$merged',
+                  'Предпросмотр:\n$text',
                   maxLines: 30,
                   overflow: TextOverflow.ellipsis)),
         ),
@@ -184,7 +223,7 @@ class _AiDuplicatesScreenState extends ConsumerState<AiDuplicatesScreen> {
     );
     if (ok != true) return;
     // новая заметка
-    final id = await createMergedNote(ref, merged);
+    final id = await createMergedNote(ref, text);
     for (final row in originals) {
       await moveToTrash(ref, row);
     }
@@ -200,7 +239,7 @@ class _AiDuplicatesScreenState extends ConsumerState<AiDuplicatesScreen> {
   void _toast(String m) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(key: const Key('dup-toast'), content: Text(m)));
+        .showPnSnack(SnackBar(key: const Key('dup-toast'), content: Text(m)));
   }
 
   @override

@@ -8,6 +8,7 @@ import '../../llm/llm_settings.dart';
 import '../../state/providers.dart';
 import '../../util/applog.dart';
 import '../user_error.dart';
+import '../snack.dart';
 
 /// v1.7.3: отдельная страница настройки эндпоинта ИИ-ассистента.
 /// Поток: заполнить URL/модель/ключ → «Проверить» (результат под кнопкой) →
@@ -272,7 +273,7 @@ class _LlmEndpointScreenState extends ConsumerState<LlmEndpointScreen> {
         .catchError((_) {}));
     final m = ScaffoldMessenger.of(context);
     m.clearSnackBars();
-    m.showSnackBar(const SnackBar(content: Text('Сохранено — ассистент включён')));
+    m.showPnSnack(const SnackBar(content: Text('Сохранено — ассистент включён')));
     Navigator.pop(context);
   }
 

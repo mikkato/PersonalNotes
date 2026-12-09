@@ -2,7 +2,7 @@ name: personalnotes
 description: "PersonalNotes — E2EE notes client (M2)."
 publish_to: 'none'
 
-version: 1.9.14+38
+version: 1.9.15+39
 
 environment:
   sdk: ^3.14.0
@@ -74,6 +74,8 @@ dependency_overrides:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/logo/app_logo.png
   # MAJOR (UX-5): real monospace for recovery codes — 'monospace' did not
   # resolve without a pubspec font. Roboto Mono Regular (OFL, google/fonts).
   fonts:

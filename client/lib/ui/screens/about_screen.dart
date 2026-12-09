@@ -245,8 +245,13 @@ class _AboutScreenState extends State<AboutScreen> {
         padding: const EdgeInsets.all(16),
         children: [
           Center(
-              child: Icon(Icons.edit_note,
-                  size: 64, color: Theme.of(context).colorScheme.primary)),
+              // v1.9.15: актуальный launcher-лого вместо стоковой иконки
+              child: Image.asset('assets/logo/app_logo.png',
+                  key: const Key('about-logo'),
+                  width: 72,
+                  height: 72,
+                  errorBuilder: (_, __, ___) => Icon(Icons.edit_note,
+                      size: 64, color: Theme.of(context).colorScheme.primary))),
           const SizedBox(height: 8),
           Center(
             child: Text('Заметки (PersonalNotes)',

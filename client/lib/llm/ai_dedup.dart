@@ -121,6 +121,33 @@ String _mergeUser(String a, String b) =>
 String _clip(String t, [int n = 6000]) =>
     t.length <= n ? t : '${t.substring(0, n)}\n…[обрезано для сравнения]';
 
+/// Ленивая сборка слитого текста для группы (любое кол-во заметок):
+/// сворачиваем последовательно — merge(merge(a,b),c)… Возвращает текст или
+/// null при ошибке/подозрительном размере. Используется экраном по нажатию
+/// «Слить», чтобы не жечь токены на группы, которые юзер не трогает.
+Future<String?> mergeGroupWithLlm(
+    List<String> ids, String Function(String id) textOf,
+    Future<String?> Function(String system, String user) llm) async {
+  if (ids.length < 2) return null;
+  try {
+    var acc = textOf(ids.first);
+    for (final id in ids.skip(1)) {
+      final answer = await llm(_mergeSystem, _mergeUser(_clip(acc), _clip(textOf(id))));
+      if (answer == null) return null;
+      final t = answer.trim();
+      // защита: модель не должна ничего выдумывать размером с обе заметки
+      if (t.isEmpty ||
+          t.length > (_clip(acc).length + _clip(textOf(id)).length) * 1.2 + 200) {
+        return null;
+      }
+      acc = t;
+    }
+    return acc;
+  } catch (_) {
+    return null;
+  }
+}
+
 /// Проверка одной НЕexact группы (2 заметки) моделью: подтверждение +
 /// опциональная сборка слитого текста. Возвращает false при ошибке сети —
 /// группа останется «похожей», без ИИ-опций.

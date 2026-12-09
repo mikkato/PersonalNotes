@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../state/providers.dart';
 import '../../strings.dart';
 import 'notes_list.dart';
+import '../snack.dart';
 
 /// Trash (design §6): trashed notes, restore (PUT deleted=false), empty =
 /// hide-only locally (server purge API doesn't exist yet — M3).
@@ -49,7 +50,7 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
     final messenger = ScaffoldMessenger.of(context);
     _snackGuard?.cancel();
     messenger.clearSnackBars();
-    messenger.showSnackBar(bar);
+    messenger.showPnSnack(bar);
     final ms = bar.duration.inMilliseconds;
     if (ms > 0 && ms < 60000) {
       _snackGuard = Timer(Duration(milliseconds: ms + 100), () {

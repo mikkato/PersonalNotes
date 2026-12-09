@@ -22,6 +22,7 @@ import '../../util/applog.dart';
 import '../../util/note_format.dart';
 import '../widgets/tag_chips.dart';
 import '../llm_actions.dart';
+import '../snack.dart';
 
 /// v1.4.1: язык заметки = правила markdown + ЖИРНАЯ первая строка (название
 /// заметки до первого перевода строки). Реализовано языковым режимом
@@ -167,7 +168,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     } on StateError catch (e) {
       if (e.message != 'undecryptable') rethrow;
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        ScaffoldMessenger.of(context).showPnSnack(const SnackBar(
             key: Key('save-refused-snackbar'),
             content: Text(
                 'Заметка не открывается текущим ключом — изменение отклонено, '
@@ -278,7 +279,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                 onPressed: () async {
                   await Clipboard.setData(ClipboardData(text: _ctl.text));
                   if (!mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
+                  ScaffoldMessenger.of(context).showPnSnack(
                       const SnackBar(content: Text('Скопировано')));
                 },
               ),
@@ -441,7 +442,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     final text = data?.text;
     if (text == null || text.isEmpty) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
+        ScaffoldMessenger.of(context).showPnSnack(
             const SnackBar(content: Text('Буфер обмена пуст')));
       }
       return;
@@ -498,7 +499,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     if (!mounted) return;
     final m = ScaffoldMessenger.of(context);
     m.clearSnackBars();
-    m.showSnackBar(SnackBar(
+    m.showPnSnack(SnackBar(
         key: const Key('stt-hint-snackbar'),
         content: Text(text),
         duration: const Duration(seconds: 3)));
@@ -645,7 +646,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     _onChanged('');
     final m = ScaffoldMessenger.of(context);
     m.clearSnackBars();
-    m.showSnackBar(const SnackBar(
+    m.showPnSnack(const SnackBar(
         content: Text('Применено — при необходимости отредактируйте вручную')));
     Timer(const Duration(milliseconds: 2100), () {
       try {

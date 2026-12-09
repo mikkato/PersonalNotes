@@ -13,6 +13,7 @@ import '../../state/providers.dart';
 import '../../storage/local_storage.dart';
 import '../user_error.dart';
 import '../../util/applog.dart';
+import '../snack.dart';
 
 /// «Экспорт и архив» (local plaintext snapshots): JSON snapshot, Markdown
 /// tree, and the combined .pnzip via share sheet. The screen must warn that
@@ -115,7 +116,7 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
         doneMsg = 'Сохранено в папку: $path';
       }
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      ScaffoldMessenger.of(context).showPnSnack(SnackBar(
           key: const Key('export-snackbar'),
           content: Text(doneMsg)));
     } catch (e) {
