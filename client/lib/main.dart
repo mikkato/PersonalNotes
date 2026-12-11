@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:ui' show PlatformDispatcher;
@@ -49,6 +50,26 @@ Future<void> initWorkManager() async {
   }
 }
 
+/// macOS-порт (ТЗ §3.5): WorkManager — Android-only, фоновый синк держит
+/// таймер-цикл, пока процесс жив. Точка входа syncNowBackgroundStatus целиком
+/// в try/catch (краш-дисциплина v1.9.14) — из колбэка таймера наружу не
+/// вылетает ничего. Тот же интервал, что у Android (15 мин).
+Timer? _macSyncTimer;
+
+void startMacOsBackgroundSync() {
+  if (!Platform.isMacOS ||
+      Platform.environment.containsKey('FLUTTER_TEST')) {
+    return;
+  }
+  _macSyncTimer?.cancel();
+  _macSyncTimer = Timer.periodic(const Duration(minutes: 15), (_) async {
+    final phase = await syncNowBackgroundStatus();
+    // 'idle' — обычный тихий цикл (orchestrator сам пишет «ок … пусто»),
+    // в журнал только нетипичное
+    if (phase != 'idle') AppLog.i('sync', 'фоновый цикл (таймер): $phase');
+  });
+}
+
 void main() {
   // v1.7.2: любая ошибка приложения (виджеты/билд, unawaited futures,
   // isolate) идёт в AppLog — экран «Журнал» показывает её без пересборки.
@@ -80,6 +101,7 @@ void main() {
     AppLog.importNativeCrashes();
   }
   initWorkManager();
+  startMacOsBackgroundSync();
   runApp(appScope(AppDatabase.open()));
 }
 
