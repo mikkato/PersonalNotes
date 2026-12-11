@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -20,10 +21,14 @@ import 'kit_screen.dart';
 /// Unlock: password → mkFromPassword(account, password) in isolate (compute),
 /// spinner «Это займёт ~10 секунд» (design D3/§6).
 class UnlockScreen extends ConsumerStatefulWidget {
-  const UnlockScreen({super.key, this.autoChallenge = true});
+  const UnlockScreen({super.key, this.autoChallenge = true, this.overlay = false});
 
   /// v1.3: показывать системный челлендж сразу при открытии гейта.
   final bool autoChallenge;
+
+  /// Оверлей поверх основного окна (размытый фон от LockBarrierRoute):
+  /// без AppBar, прозрачный Scaffold, после успеха — pop, а не reset стека.
+  final bool overlay;
 
   @override
   ConsumerState<UnlockScreen> createState() => _UnlockScreenState();
@@ -207,8 +212,13 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
     ref.read(unlockGraceUntilProvider.notifier).state =
         DateTime.now().add(kUnlockGrace);
     ref.read(lockedProvider.notifier).state = false;
-    Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (_) => const ShellScreen()), (_) => false);
+    if (widget.overlay) {
+      // оверлей поверх размытого окна: снимаем барьер — Shell под ним тот же
+      Navigator.of(context).pop();
+    } else {
+      Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const ShellScreen()), (_) => false);
+    }
     // kick a background sync after unlock
     ref.read(orchestratorProvider).syncNow();
     // Server-less trigger: no local kit yet (meta flag) → Recovery Kit
@@ -356,10 +366,37 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
         if (!didPop) SystemNavigator.pop();
       },
       child: Scaffold(
-        appBar: AppBar(title: const Text('Разблокировка')),
+        backgroundColor: widget.overlay
+            ? Colors.transparent
+            : Theme.of(context).scaffoldBackgroundColor,
+        resizeToAvoidBottomInset: true,
+        appBar:
+            widget.overlay ? null : AppBar(title: const Text('Разблокировка')),
+        body: widget.overlay
+            // «жесткий блюр» основного окна: весь контент под маршрутом
+            // (opaque:false) размывается BackdropFilter + затемняется —
+            // заметки не читаются, пока не введён мастер-пароль.
+            ? ClipRect(
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+                  child: ColoredBox(
+                    color: Theme.of(context)
+                        .colorScheme
+                        .surface
+                        .withValues(alpha: 0.68),
+                    child: _form(canBio),
+                  ),
+                ),
+              )
+            : _form(canBio),
+      ),
+    );
+  }
+
+  Widget _form(bool canBio) => SafeArea(
         // UI/UX Pro Max рой I2: скролл переживает клавиатуру
-        body: SafeArea(
-          child: LayoutBuilder(builder: (context, vp) => SingleChildScrollView(
+        child: LayoutBuilder(
+            builder: (context, vp) => SingleChildScrollView(
                 reverse: true,
                 child: ConstrainedBox(
                   constraints: BoxConstraints(minHeight: vp.maxHeight),
@@ -448,8 +485,5 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
             ),
           ),
                 ))),
-        ),
-      ),
-    );
-  }
+      );
 }

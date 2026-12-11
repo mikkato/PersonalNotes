@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../crypto/biometric_unlock.dart';
 import '../state/providers.dart';
 import '../storage/local_storage.dart';
+import 'lock_button.dart';
 import '../util/applog.dart';
 import 'pane_widths.dart';
 import 'screens/editor_screen.dart';
@@ -255,6 +256,7 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
         appBar: AppBar(
           title: const Text('Заметки'),
           actions: [
+            const LockButton(),
             IconButton(
               key: const Key('trash-entry'),
               icon: const Icon(Icons.delete_outline),

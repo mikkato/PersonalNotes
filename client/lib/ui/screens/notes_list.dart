@@ -12,6 +12,7 @@ import '../../llm/llm_health.dart';
 import '../../state/providers.dart';
 import '../../strings.dart';
 import '../../sync/orchestrator.dart';
+import '../lock_button.dart';
 import '../../util/note_format.dart';
 import '../user_error.dart';
 import '../widgets/disk_settings.dart';
@@ -267,6 +268,7 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
           ),
         ),
         actions: [
+          const LockButton(),
           PopupMenuButton<SortMode>(
             key: const Key('sort-menu'),
             icon: const Icon(Icons.sort),
