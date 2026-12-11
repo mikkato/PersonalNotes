@@ -2,7 +2,7 @@ name: personalnotes
 description: "PersonalNotes — E2EE notes client (M2)."
 publish_to: 'none'
 
-version: 2.0.0+49
+version: 2.0.1+50
 
 environment:
   sdk: ^3.14.0
