@@ -404,9 +404,9 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
         ..layout();
       if (tp.width > w) w = tp.width;
     }
-    // + пара символов запаса и иконка с отступами (72 — стандарт extended)
-    final pad = (ts.fontSize ?? 12) * 2 + 24;
-    return (72 + w + pad).clamp(80.0, 260.0);
+    // минимум, при котором длиннейшее название ещё влезает: 72 — стандарт
+    // иконки extended, +12 запас справа (без «пары символов» сверху)
+    return (72 + w + 12).clamp(80.0, 260.0);
   }
 
   Future<void> _createNote(bool wide) async {
