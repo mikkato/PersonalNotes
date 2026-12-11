@@ -149,13 +149,17 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
     if (session.mk != null) return; // ещё не блокировались
     if (ref.read(biometricUnlockProvider).authInProgress) return;
     var deviceUnlocked = false;
-    // native-канал живёт только на Android (десктоп/тесты — обычный гейт)
-    if (Platform.isAndroid) {
+    // native-канал живёт на Android и macOS-порте; тестовый хост исключён:
+    // вызов в канал без обработчика там не бросает и не резолвится НИКОГДА
+    // (тот же пайпит, что в orchestrator conn-gate), await повис бы вечо
+    if ((Platform.isAndroid || Platform.isMacOS) &&
+        !Platform.environment.containsKey('FLUTTER_TEST')) {
       try {
-        deviceUnlocked =
-            await _device.invokeMethod<bool>('consumeUnlock') ?? false;
+        deviceUnlocked = await _device
+            .invokeMethod<bool>('consumeUnlock')
+            .timeout(const Duration(seconds: 2)) ?? false;
       } catch (_) {
-        // канал недоступен — считаем, что телефон не блокировали
+        // канал недоступен/таймаут — считаем, что устройство не блокировали
       }
     }
     if (deviceUnlocked) {

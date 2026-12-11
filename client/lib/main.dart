@@ -74,7 +74,8 @@ void main() {
   }).sendPort);
   AppLog.i('app', 'приложение запущено');
   // v1.9.14: файловый журнал (Downloads) + поднятие прошлых крашей
-  if (Platform.isAndroid) {
+  // (порт macOS: тот же канал pn/log в PnLog.swift)
+  if (Platform.isAndroid || Platform.isMacOS) {
     AppLog.attachDiskWriter(const MethodChannel('pn/log'));
     AppLog.importNativeCrashes();
   }

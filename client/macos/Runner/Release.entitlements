@@ -2,7 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- ТЗ §1: App Store-песочница вне scope v1 (кастомный build + прямая
+	     загрузка). Плюс песочница сломала бы журнал в ~/Downloads и выбор
+	     произвольной папки экспорта без security-scoped bookmarks. -->
 	<key>com.apple.security.app-sandbox</key>
-	<true/>
+	<false/>
 </dict>
 </plist>

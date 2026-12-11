@@ -10,6 +10,11 @@ class MainFlutterWindow: NSWindow {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
 
+    // нативные каналы порта (контракт — MainActivity.kt)
+    let reg = flutterViewController.registrar(forPlugin: "PnNative")
+    PnLog.attach(to: reg)
+    PnDevice.attach(to: reg)
+
     super.awakeFromNib()
   }
 }
