@@ -7,8 +7,13 @@ import 'package:pncore/pncore.dart' as core;
 /// to flutter_secure_storage (Keystore-backed) so background sync can work
 /// without re-unlock (design §4 freeze).
 class MkSession {
+  // macOS: useDataProtectionKeyChain=false — data-protection keychain требует
+  // настоящей подписи (ad-hoc сборка получает errSecMissingEntitlement -34018
+  // на WRITE, и токен/MK молча не сохранялись — «заметки не подтягиваются»).
+  // Файловый keychain (login.keychain) работает без entitlements.
   static const _storage = FlutterSecureStorage(
-      aOptions: AndroidOptions(encryptedSharedPreferences: true));
+      aOptions: AndroidOptions(encryptedSharedPreferences: true),
+      mOptions: MacOsOptions(useDataProtectionKeyChain: false));
   static const _mkKey = 'pn.mkHex';
   static const _diskTokenKey = 'pn.disk_token';
   // Legacy server-era keys (pn.refresh / pn.access) — deleted on clearAll so

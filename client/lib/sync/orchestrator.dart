@@ -200,6 +200,7 @@ class SyncOrchestrator {
     // Яндекс.Диск).
     final tok = await diskToken();
     if (tok == null || tok.isEmpty) {
+      AppLog.i('sync', 'диск не настроен — токена нет (secure storage пуст)');
       _emit(_status.copyWith(
           phase: 'idle',
           error: 'disk_not_configured',
@@ -331,12 +332,16 @@ class SyncOrchestrator {
       // GAP-3: transport-level failures (no route / connection reset / DNS)
       // classify as offline, with the real dirty backlog from the dao.
       if (_isOfflineError(e)) {
+        AppLog.i('sync', 'сбой сети ($e) — оффлайн-статус');
         _emit(_status.copyWith(
             phase: 'offline', error: 'offline', dirtyCount: dirty));
       } else if (e is DiskApiError) {
+        AppLog.i('sync', 'диск HTTP ${e.statusCode}: ${e.message}');
         _emit(_status.copyWith(
             phase: 'error', error: '${e.statusCode}', dirtyCount: dirty));
       } else {
+        AppLog.e('sync', 'неизвестный сбой синка: $e',
+            StackTrace.current);
         _emit(_status.copyWith(phase: 'error', error: '$e', dirtyCount: dirty));
       }
     }

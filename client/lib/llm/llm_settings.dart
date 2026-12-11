@@ -35,8 +35,11 @@ class LlmSettings {
 }
 
 class LlmSettingsStore {
+  // mOptions как в MkSession: data-protection keychain на ad-hoc сборке
+  // не пишет (см. комментарий в crypto/session.dart)
   static const _storage = FlutterSecureStorage(
-      aOptions: AndroidOptions(encryptedSharedPreferences: true));
+      aOptions: AndroidOptions(encryptedSharedPreferences: true),
+      mOptions: MacOsOptions(useDataProtectionKeyChain: false));
   static const keyKey = 'pn.llm_key';
   static const _spBase = 'llm.baseUrl';
   static const _spModel = 'llm.model';
