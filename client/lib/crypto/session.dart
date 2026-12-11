@@ -1,19 +1,15 @@
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:pncore/pncore.dart' as core;
 
+import 'secret_store.dart';
+
 /// MK lifecycle (design §7): MK is never stored in plaintext settings; it goes
-/// to flutter_secure_storage (Keystore-backed) so background sync can work
-/// without re-unlock (design §4 freeze).
+/// to the secret backend (Android: Keystore; macOS: файл 0600 в Application
+/// Support — keychain на self-signed сборках долбит паролем связки) so
+/// background sync can work without re-unlock (design §4 freeze).
 class MkSession {
-  // macOS: useDataProtectionKeyChain=false — data-protection keychain требует
-  // настоящей подписи (ad-hoc сборка получает errSecMissingEntitlement -34018
-  // на WRITE, и токен/MK молча не сохранялись — «заметки не подтягиваются»).
-  // Файловый keychain (login.keychain) работает без entitlements.
-  static const _storage = FlutterSecureStorage(
-      aOptions: AndroidOptions(encryptedSharedPreferences: true),
-      mOptions: MacOsOptions(useDataProtectionKeyChain: false));
+  // ключевой доступ через SecretStore (платформенный бэкенд, см. secret_store)
   static const _mkKey = 'pn.mkHex';
   static const _diskTokenKey = 'pn.disk_token';
   // Legacy server-era keys (pn.refresh / pn.access) — deleted on clearAll so
@@ -35,14 +31,14 @@ class MkSession {
 
   Future<String?> _read(String key) => _memStore != null
       ? Future.value(_memStore[key])
-      : _storage.read(key: key);
+      : SecretStore.instance().then((s) => s.read(key));
 
   Future<void> _write(String key, String value) async {
     if (_memStore != null) {
       _memStore[key] = value;
       return;
     }
-    await _storage.write(key: key, value: value);
+    await (await SecretStore.instance()).write(key, value);
   }
 
   Future<void> _remove(String key) async {
@@ -50,7 +46,7 @@ class MkSession {
       _memStore.remove(key);
       return;
     }
-    await _storage.delete(key: key);
+    await (await SecretStore.instance()).remove(key);
   }
 
   /// Wipes MK + disk OAuth token (logout).

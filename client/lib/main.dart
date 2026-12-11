@@ -102,6 +102,11 @@ void main() {
   }
   initWorkManager();
   startMacOsBackgroundSync();
+  // macOS-порт: секреты живут в SecretStore — на macOS это файл 0600 в
+  // Application Support (см. crypto/secret_store.dart). login.keychain не
+  // трогается НИКОГДА: на самоподписанных сборках ACL требует пароль связки
+  // при каждом запуске. Первая проверка нового хранилища = чистый онбординг
+  // (мастер-пароль + токен + биометрия по желанию).
   runApp(appScope(AppDatabase.open()));
 }
 

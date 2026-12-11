@@ -1,10 +1,12 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../crypto/secret_store.dart';
 
 /// Настройки ИИ-ассистента (v1.7.3). Разделение структурное:
 /// URL/модель/вкл — SharedPreferences (не секреты); API-ключ — только
-/// FlutterSecureStorage (Keystore), по образцу MkSession. Ключ никогда не
+/// SecretStore (Android: Keystore; macOS: файл 0600), по образцу MkSession.
+/// Ключ никогда не
 /// проезжает через AppSettings/SharedPreferences и не попадает в AppLog.
 class LlmSettings {
   final String baseUrl; // https://.../v1 (OpenAI-совместимый, без /chat/completions)
@@ -35,11 +37,8 @@ class LlmSettings {
 }
 
 class LlmSettingsStore {
-  // mOptions как в MkSession: data-protection keychain на ad-hoc сборке
-  // не пишет (см. комментарий в crypto/session.dart)
-  static const _storage = FlutterSecureStorage(
-      aOptions: AndroidOptions(encryptedSharedPreferences: true),
-      mOptions: MacOsOptions(useDataProtectionKeyChain: false));
+  // ключевой доступ через SecretStore (Android: Keystore; macOS: файл 0600 —
+  // keychain на self-signed сборках долбит паролем связки, см. secret_store)
   static const keyKey = 'pn.llm_key';
   static const _spBase = 'llm.baseUrl';
   static const _spModel = 'llm.model';
@@ -58,7 +57,9 @@ class LlmSettingsStore {
   Future<String?> _read(String key) async {
     if (_memStore != null) return _memStore[key];
     try {
-      return await _storage.read(key: key).timeout(const Duration(seconds: 3));
+      return await (await SecretStore.instance())
+          .read(key)
+          .timeout(const Duration(seconds: 3));
     } catch (_) {
       return null; // вне Android/тесты: канал плагина может молчать
     }
@@ -70,7 +71,9 @@ class LlmSettingsStore {
       return;
     }
     try {
-      await _storage.write(key: key, value: value).timeout(const Duration(seconds: 3));
+      await (await SecretStore.instance())
+          .write(key, value)
+          .timeout(const Duration(seconds: 3));
     } catch (_) {/* best-effort */}
   }
 
@@ -80,7 +83,9 @@ class LlmSettingsStore {
       return;
     }
     try {
-      await _storage.delete(key: key).timeout(const Duration(seconds: 3));
+      await (await SecretStore.instance())
+          .remove(key)
+          .timeout(const Duration(seconds: 3));
     } catch (_) {/* best-effort */}
   }
 
