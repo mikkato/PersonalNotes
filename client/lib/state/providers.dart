@@ -452,7 +452,10 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
       fontScale: sp.getDouble('fontScale') ?? 1.0,
       lineLength: sp.getInt('lineLength') ?? 80,
       previewLines: sp.getInt('previewLines') ?? 2,
-      deviceName: sp.getString('deviceName') ?? 'android',
+      // имя устройства попадает в tombstones (deletedBy) — на macOS писать
+      // «android» значило бы врать в данных синка
+      deviceName: sp.getString('deviceName') ??
+          (Platform.isMacOS ? 'macos' : 'android'),
     );
   }
 
