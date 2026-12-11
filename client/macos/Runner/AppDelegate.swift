@@ -16,6 +16,17 @@ class AppDelegate: FlutterAppDelegate {
     return true
   }
 
+  /// macOS-порт: стандартный terminate: рвёт Dart VM (shutDownEngine), пока
+  /// sqlite ещё жив: GC/isolate при закрытии БД зовёт xDestroy кастомных
+  /// функций drift, а их FFI-колбэки уже удалены → «Callback invoked after
+  /// it has been deleted» → abort (краш 2026-12-11 15:26, SystemNavigator.pop
+  /// на экране разблокировки). Гасим процесс сразу, без разборки VM:
+  /// каждый sqlite-коммит уже durable, WAL дожурится при следующем открытии.
+  override func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    DispatchQueue.main.async { exit(0) }
+    return .terminateCancel
+  }
+
   override func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
     return true
   }
