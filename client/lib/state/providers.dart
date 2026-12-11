@@ -81,7 +81,12 @@ final orchestratorProvider = Provider<SyncOrchestrator>((ref) {
   // so reconnecting Wi-Fi/data drains the outbox immediately. Android-only:
   // desktop/test hosts either lack the plugin or leave its channel pending,
   // which leaks a live subscription/timer into every widget test.
-  if (Platform.isAndroid) o.startConnectivityWatch();
+  // macOS-порт: на живом хосте канал отвечает сразу, тестовый исключён явно.
+  if (Platform.isAndroid ||
+      (Platform.isMacOS &&
+          !Platform.environment.containsKey('FLUTTER_TEST'))) {
+    o.startConnectivityWatch();
+  }
   ref.onDispose(o.dispose);
   return o;
 });

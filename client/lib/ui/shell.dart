@@ -44,6 +44,9 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
   /// разблокирован, пока мы стояли на паузе».
   static const _device = MethodChannel('pn/device');
 
+  /// macOS-порт: периодический pull с Диска (см. initState).
+  Timer? _macPullTimer;
+
   /// v1.8.2: мессенджер оболочки — баннер живёт в НЁМ, а не в корневом
   /// мессенджере MaterialApp: при уходе с экрана (UnlockScreen/выход из
   /// режима) вместе с ShellScreen исчезает и баннер (рой: висячий баннер
@@ -54,6 +57,21 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // macOS-порт: «сделал на телефоне — появилось здесь». Пока оболочка
+    // жива (значит MK в памяти и экран разблокирован), тянем Диск каждые
+    // 3 мин; idle-ответ — один HEAD-запрос sha (ядро сверяет remoteBaseHash
+    // и не дёргает файлы). Закрыто/заблокировано — остаётся фоновый таймер
+    // main.dart (15 мин, MK из SecretStore) и syncNow на resume/unlock.
+    // Тестовый хост исключён: в fake-async периодический Timer = «Timer is
+    // still pending» (тот же пайпит, что у consumeUnlock/snack-гарда).
+    if (Platform.isMacOS &&
+        !Platform.environment.containsKey('FLUTTER_TEST')) {
+      _macPullTimer = Timer.periodic(const Duration(minutes: 3), (_) {
+        if (ref.read(mkSessionProvider).mk != null) {
+          ref.read(orchestratorProvider).syncNow();
+        }
+      });
+    }
     // v1.9.24: восстановить пользовательские ширины панелей
     PaneWidths.load().then((w) {
       if (mounted) setState(() => _paneW = w);
@@ -104,6 +122,7 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
   @override
   void dispose() {
     _localBannerTimer?.cancel();
+    _macPullTimer?.cancel();
     // баннер живёт в _scoped-мессенджере ВНУТРИ нашего subtree — он
     // уничтожается вместе с ним (дочерние элементы разбираются раньше
     // dispose родителя, поэтому трогать его отсюда нельзя: controller уже
