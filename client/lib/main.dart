@@ -117,7 +117,7 @@ class PersonalNotesApp extends ConsumerWidget {
       _ => ThemeMode.system,
     };
     return MaterialApp(
-      title: 'PersonalNotes',
+      title: 'Персональные заметки',
       locale: const Locale('ru'),
       supportedLocales: const [Locale('ru'), Locale('en')],
       localizationsDelegates: const [

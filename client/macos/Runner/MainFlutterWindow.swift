@@ -7,6 +7,8 @@ class MainFlutterWindow: NSWindow {
     let windowFrame = self.frame
     self.contentViewController = flutterViewController
     self.setFrame(windowFrame, display: true)
+    // заголовок окна по-русски (в xib — APP_NAME → personalnotes)
+    self.title = "Персональные заметки"
 
     RegisterGeneratedPlugins(registry: flutterViewController)
 
