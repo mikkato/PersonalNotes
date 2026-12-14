@@ -225,7 +225,11 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
     final wide = MediaQuery.sizeOf(context).width >= 600;
     final body = switch (_rail) {
       1 => const TrashScreen(),
-      2 => const TagsScreen(),
+      // v2.0.4: тап по тегу — фильтр списка заметок + переход на «Заметки»
+      2 => TagsScreen(onUseTag: (name) {
+          ref.read(notesProvider.notifier).setTagFilter({name});
+          setState(() => _rail = 0);
+        }),
       3 => const FoldersScreen(),
       4 => const SettingsScreen(),
       _ => NotesListScreen(

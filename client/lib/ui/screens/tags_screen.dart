@@ -5,8 +5,13 @@ import '../../db/dao.dart';
 import '../../state/providers.dart';
 
 /// Tag CRUD (design §6): re-seal on rename, index order.
+/// v2.0.4: тап по тегу выводит отфильтрованный список заметок (через
+/// onUseTag — оболочка ставит фильтр и переключает rail на «Заметки»);
+/// удаление — явная кнопка в строке (и в долгом тапе, как раньше).
 class TagsScreen extends ConsumerStatefulWidget {
-  const TagsScreen({super.key});
+  const TagsScreen({super.key, this.onUseTag});
+
+  final void Function(String tagName)? onUseTag;
 
   @override
   ConsumerState<TagsScreen> createState() => _TagsScreenState();
@@ -25,6 +30,28 @@ class _TagsScreenState extends ConsumerState<TagsScreen> {
     if (name != null && name.trim().isNotEmpty) {
       await ref.read(tagsProvider.notifier).rename(id, name.trim());
     }
+  }
+
+  /// v2.0.4: подтверждённое удаление (кнопка в строке и долгий тап).
+  Future<void> confirmDelete(NoteRow t) async {
+    if (!mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const Key('tag-delete-confirm'),
+        title: const Text('Удалить тег?'),
+        content: Text('Тег «${t.title}» будет удален. Заметки останутся.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Отмена')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Удалить')),
+        ],
+      ),
+    );
+    if (ok == true) await ref.read(tagsProvider.notifier).remove(t.id);
   }
 
   /// MAJOR (UX-7): long-press no longer deletes silently — menu + confirm.
@@ -47,24 +74,7 @@ class _TagsScreenState extends ConsumerState<TagsScreen> {
     if (action == 'rename') {
       await _rename(t.id, t.title);
     } else if (action == 'delete') {
-      if (!context.mounted) return;
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          key: const Key('tag-delete-confirm'),
-          title: const Text('Удалить тег?'),
-          content: Text('Тег «${t.title}» будет удален. Заметки останутся.'),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Отмена')),
-            FilledButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Удалить')),
-          ],
-        ),
-      );
-      if (ok == true) await ref.read(tagsProvider.notifier).remove(t.id);
+      await confirmDelete(t);
     }
   }
 
@@ -95,16 +105,32 @@ class _TagsScreenState extends ConsumerState<TagsScreen> {
               key: Key('tag-${t.id}'),
               leading: const Icon(Icons.label_outline),
               title: Text(t.title),
+              // v2.0.4: тап по тегу — список заметок с этим тегом
+              onTap: widget.onUseTag == null
+                  ? null
+                  : () => widget.onUseTag!(t.title),
               // v2.0.3: тег найден в метах заметок, но не в справочнике
               subtitle: t.meta['virtual'] == true
                   ? const Text('из заметок',
                       key: Key('tag-virtual-mark'),
                       style: TextStyle(fontSize: 11))
                   : null,
-              trailing: IconButton(
-                tooltip: 'Переименовать',
-                icon: const Icon(Icons.edit_outlined),
-                onPressed: () => _rename(t.id, t.title),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    key: Key('tag-delete-btn-${t.id}'),
+                    tooltip: 'Удалить',
+                    icon: Icon(Icons.delete_outline,
+                        color: Theme.of(context).colorScheme.error),
+                    onPressed: () => confirmDelete(t),
+                  ),
+                  IconButton(
+                    tooltip: 'Переименовать',
+                    icon: const Icon(Icons.edit_outlined),
+                    onPressed: () => _rename(t.id, t.title),
+                  ),
+                ],
               ),
               onLongPress: () => _menu(t),
             ),

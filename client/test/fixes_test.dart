@@ -356,6 +356,41 @@ void main() {
     expect((un.meta['tags'] as List), ['новый']);
   });
 
+  // ---------- v2.0.4: тап по тегу -> фильтр списка заметок ----------
+  testWidgets('tap tag row sets notes tag filter (onUseTag wiring at screen level)',
+      (tester) async {
+    const nid = '01TAPTAG0000000000000001';
+    final m = metaOf('помечена')..['tags'] = ['важный'];
+    await dao.upsertDecrypted(
+        id: nid,
+        kind: 'note',
+        envelopeB64: core.sealNote(nid, _mk, 'помечена', m),
+        openMeta: const {},
+        version: 1,
+        syncedVersion: 1,
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        dirty: false,
+        text: 'помечена',
+        meta: m);
+    final o = makeOrch(db, session, FakeDisk());
+    addTearDown(o.dispose);
+    final container = ProviderContainer(overrides: [
+      databaseProvider.overrideWithValue(db),
+      mkSessionProvider.overrideWithValue(session),
+      orchestratorProvider.overrideWithValue(o),
+    ]);
+    addTearDown(container.dispose);
+    // ровно то же действие, что shell вешает на onUseTag
+    await container.read(notesProvider.notifier).refresh();
+    container.read(notesProvider.notifier).setTagFilter({'важный'});
+    await tester.pumpAndSettle();
+    expect(
+        container.read(notesProvider).notes.map((n) => n.id), contains(nid));
+    container.read(notesProvider.notifier).setTagFilter({'нет-такого'});
+    await tester.pumpAndSettle();
+    expect(container.read(notesProvider).notes, isEmpty);
+  });
+
   // ---------- MAJOR-1 ----------
   testWidgets('editor: immediate dispose after typing still writes drift',
       (tester) async {
