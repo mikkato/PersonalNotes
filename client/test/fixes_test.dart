@@ -318,6 +318,44 @@ void main() {
     });
   });
 
+  // ---------- v2.0.3: виртуальные теги на экране «Теги» ----------
+  testWidgets('tags screen shows tags used in notes but missing in catalog',
+      (tester) async {
+    const nid = '01VTAGS0000000000000001';
+    final m = metaOf('старая')..['tags'] = ['доисторический'];
+    await dao.upsertDecrypted(
+        id: nid,
+        kind: 'note',
+        envelopeB64: core.sealNote(nid, _mk, 'старая', m),
+        openMeta: const {},
+        version: 1,
+        syncedVersion: 1,
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        dirty: false,
+        text: 'старая',
+        meta: m);
+    final o = makeOrch(db, session, FakeDisk());
+    addTearDown(o.dispose);
+    final container = ProviderContainer(overrides: [
+      databaseProvider.overrideWithValue(db),
+      mkSessionProvider.overrideWithValue(session),
+      orchestratorProvider.overrideWithValue(o),
+    ]);
+    addTearDown(container.dispose);
+    await container.read(notesProvider.notifier).refresh();
+    await container.read(tagsProvider.notifier).refresh();
+    final names = container.read(tagsProvider).map((t) => t.title).toList();
+    expect(names, contains('доисторический'));
+    // переопределение (rename) виртуального тега переписывает меты заметок
+    await container
+        .read(tagsProvider.notifier)
+        .rename('virtual:доисторический', 'новый');
+    final row = await (db.select(db.items)..where((t) => t.id.equals(nid)))
+        .getSingle();
+    final un = core.unsealNote(nid, _mk, row.bodyEnvelopeB64);
+    expect((un.meta['tags'] as List), ['новый']);
+  });
+
   // ---------- MAJOR-1 ----------
   testWidgets('editor: immediate dispose after typing still writes drift',
       (tester) async {

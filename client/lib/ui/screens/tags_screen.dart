@@ -71,6 +71,11 @@ class _TagsScreenState extends ConsumerState<TagsScreen> {
   @override
   Widget build(BuildContext context) {
     final tags = ref.watch(tagsProvider);
+    // v2.0.3: виртуальные теги рождаются из мет заметок — пересобрать
+    // список при любом изменении списка заметок (поставил/снял тег, синк)
+    ref.listen(notesProvider, (_, __) {
+      ref.read(tagsProvider.notifier).refresh();
+    });
     return Scaffold(
       appBar: AppBar(
         title: const Text('Теги'),
@@ -90,6 +95,12 @@ class _TagsScreenState extends ConsumerState<TagsScreen> {
               key: Key('tag-${t.id}'),
               leading: const Icon(Icons.label_outline),
               title: Text(t.title),
+              // v2.0.3: тег найден в метах заметок, но не в справочнике
+              subtitle: t.meta['virtual'] == true
+                  ? const Text('из заметок',
+                      key: Key('tag-virtual-mark'),
+                      style: TextStyle(fontSize: 11))
+                  : null,
               trailing: IconButton(
                 tooltip: 'Переименовать',
                 icon: const Icon(Icons.edit_outlined),
