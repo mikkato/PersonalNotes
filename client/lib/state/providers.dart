@@ -334,9 +334,52 @@ class KindItemsNotifier extends StateNotifier<List<NoteRow>> {
         ));
       } catch (_) {}
     }
+    // v2.0.3: теги, назначенные заметкам, но отсутствующие в справочнике
+    // (проставлялись до введения справочника) — показываем как «виртуальные»
+    // пункты с id='virtual:<имя>'; переименование/удаление таких тегов
+    // переписывает меты заметок (см. rename/remove).
+    if (kind == 'tag') {
+      final used = <String>{};
+      for (final n in ref.read(notesProvider).allLive.values) {
+        used.addAll(n.tags);
+      }
+      final have = out.map((t) => t.title).toSet();
+      var idx = out.length;
+      for (final name in (used.difference(have)).toList()..sort()) {
+        out.add(NoteRow(
+            id: 'virtual:$name',
+            kind: kind,
+            envelopeB64: '',
+            openMeta: const {'virtual': true},
+            version: 0,
+            syncedVersion: 0,
+            updatedAt: '',
+            dirty: false,
+            title: name,
+            text: '',
+            meta: {'name': name, 'index': idx++, 'virtual': true}));
+      }
+    }
     out.sort((a, b) =>
         ((a.meta['index'] as int?) ?? 0).compareTo((b.meta['index'] as int?) ?? 0));
     state = out;
+  }
+
+  /// v2.0.3: переписать тег во всех живых заметках.
+  /// from!=null, to!=null — замена; to==null — удаление тега из мет.
+  Future<void> rewriteNotesTag(String from, {String? to}) async {
+    final orch = ref.read(orchestratorProvider);
+    for (final n in ref.read(notesProvider).allLive.values) {
+      if (!n.tags.contains(from) || n.undecryptable) continue;
+      final nt = to == null
+          ? n.tags.where((t) => t != from).toList()
+          : n.tags.map((t) => t == from ? to : t).toList();
+      final meta = Map.of(n.meta)..['tags'] = nt;
+      try {
+        await orch.saveNote(n.id, n.text, meta);
+      } catch (_) {}
+    }
+    orch.scheduleSoon();
   }
 
   Future<void> create(String name) async {
@@ -372,7 +415,17 @@ class KindItemsNotifier extends StateNotifier<List<NoteRow>> {
   Future<void> rename(String id, String name) async {
     final mk = ref.read(mkSessionProvider).mk;
     if (mk == null) return;
+    // v2.0.3: «виртуальный» тег (есть в метах заметок, нет в справочнике) —
+    // переименование = замена во всех метах заметок, справочник не трогаем
+    if (id.startsWith('virtual:')) {
+      final old = id.substring('virtual:'.length);
+      if (old == name) return;
+      await rewriteNotesTag(old, to: name);
+      await refresh();
+      return;
+    }
     final cur = state.firstWhere((t) => t.id == id);
+    final oldName = cur.meta['name'] as String? ?? cur.title;
     final meta = Map.of(cur.meta)..remove('name')..remove('index');
     meta['title'] = name;
     final env = core.sealTagFolder(
@@ -388,13 +441,29 @@ class KindItemsNotifier extends StateNotifier<List<NoteRow>> {
         dirty: true,
         text: '',
         meta: {...meta, 'name': name, 'index': cur.meta['index']});
+    // v2.0.3: переименование справочного тега обновляет и назначения в
+    // метах заметок — иначе на заметках оставалось старое имя-призрак
+    if (kind == 'tag' && oldName != name && oldName.isNotEmpty) {
+      await rewriteNotesTag(oldName, to: name);
+    }
     ref.read(orchestratorProvider).scheduleSoon();
     await refresh();
   }
 
   Future<void> remove(String id) async {
+    // v2.0.3: виртуальный тег — только снять назначения с заметок
+    if (id.startsWith('virtual:')) {
+      await rewriteNotesTag(id.substring('virtual:'.length));
+      await refresh();
+      return;
+    }
     // disk revision: удаление = tombstone в контейнере (разойдётся по
     // устройствам), а не только локальный delete
+    if (kind == 'tag') {
+      final cur = state.where((t) => t.id == id).firstOrNull;
+      final name = cur?.meta['name'] as String? ?? cur?.title;
+      if (name != null && name.isNotEmpty) await rewriteNotesTag(name);
+    }
     await ref.read(orchestratorProvider).purgeLocal([id]);
     await refresh();
   }
