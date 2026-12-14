@@ -165,8 +165,24 @@ class _TagPickerSheetState extends State<_TagPickerSheet> {
                 ),
               TextButton(
                 key: const Key('tag-pick-apply'),
-                onPressed: () =>
-                    Navigator.pop(context, _TagPickResult(picked, null)),
+                onPressed: () {
+                  // «Применить» с незакрытым вводом: текст поля должен
+                  // работать, как будто нажали строку выбора/создания —
+                  // иначе «ввёл тег → Применить» терял его (баг 2.0.1)
+                  final t = _ctl.text.trim();
+                  if (t.isNotEmpty) {
+                    final hit = widget.allNames
+                        .where((n) => n.toLowerCase() == t.toLowerCase())
+                        .toList();
+                    if (hit.isNotEmpty) {
+                      setState(() => picked.add(hit.first));
+                    } else {
+                      Navigator.pop(context, _TagPickResult(picked, t));
+                      return;
+                    }
+                  }
+                  Navigator.pop(context, _TagPickResult(picked, null));
+                },
                 child: const Text('Применить'),
               ),
             ],

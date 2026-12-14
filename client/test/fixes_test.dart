@@ -261,7 +261,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('tag-pick-field')), 'важное');
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('tag-pick-create')));
+    // регресс-тест бага 2.0.1: пользователь жмёт «Применить», НЕ «Создать …»
+    await tester.tap(find.byKey(const Key('tag-pick-apply')));
     await tester.pumpAndSettle();
     // чип назначен в UI
     expect(find.byKey(const Key('note-tag-важное')), findsOneWidget);
