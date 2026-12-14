@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# pre-push: каждый пуш в main автоматически синхронит macos-port и
+# публикует macOS DMG (pre-release). Подробности: tools/sync-macos.sh.
+while read local_ref local_sha remote_ref remote_sha; do
+  [ "$remote_ref" = "refs/heads/main" ] || continue
+  nohup bash "$HOME/workspace/PersonalNotes/tools/sync-macos.sh" >/dev/null 2>&1 &
+  echo "pre-push: запущен авто-синк macos-port (лог: ~/pn-macos-sync.log)"
+done
