@@ -14,6 +14,7 @@ import 'package:re_highlight/styles/atom-one-light.dart';
 
 import '../../db/dao.dart';
 import '../../llm/llm_settings.dart';
+import '../widgets/note_tags_editor.dart';
 import '../../speech/stt.dart';
 import '../../state/providers.dart';
 import '../../sync/orchestrator.dart';
@@ -182,6 +183,25 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     }
   }
 
+  /// v1.9.25: назначение/снятие тегов — мета заметки перезаписывается сразу
+  /// (не через debounce буфера): saveNote принимает текущий текст + новые
+  /// meta, sync уходит фоном.
+  Future<void> _setTags(List<String> tags) async {
+    final row = _row;
+    if (row == null || row.undecryptable) return;
+    final meta = Map.of(row.meta)..['tags'] = tags;
+    try {
+      await ref
+          .read(orchestratorProvider)
+          .saveNote(widget.noteId, _ctl.text, meta);
+      if (!mounted) return;
+      setState(() => _row = row.copyWith(meta: meta));
+      await ref.read(notesProvider.notifier).refresh();
+    } on StateError catch (e) {
+      if (e.message != 'undecryptable') rethrow;
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // MAJOR-1: backgrounding must never lose edits (Android can kill us there)
@@ -337,6 +357,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                     ],
                   ),
                 ),
+              ),
+            // v1.9.25: теги заметки — прямо в редакторе (чипы + добавление)
+            if (row != null && !row.undecryptable)
+              NoteTagsEditor(
+                noteId: widget.noteId,
+                tags: row.tags,
+                onChanged: _setTags,
               ),
             Expanded(
               child: Stack(

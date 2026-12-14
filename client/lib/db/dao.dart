@@ -51,7 +51,11 @@ class NoteRow {
   /// MINOR-4: cheap re-stamp of bookkeeping fields for cache hits (text/meta
   /// are keyed on envelope, so they cannot drift without a new envelope).
   NoteRow copyWith(
-          {int? version, int? syncedVersion, String? updatedAt, bool? dirty}) =>
+          {int? version,
+          int? syncedVersion,
+          String? updatedAt,
+          bool? dirty,
+          Map? meta}) =>
       NoteRow(
           id: id,
           kind: kind,
@@ -63,7 +67,7 @@ class NoteRow {
           dirty: dirty ?? this.dirty,
           title: title,
           text: text,
-          meta: meta);
+          meta: meta ?? this.meta);
 }
 
 /// Escapes a user query for FTS5 MATCH: wrap in double quotes, doubling

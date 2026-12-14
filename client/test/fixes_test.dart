@@ -232,6 +232,91 @@ void main() {
     expect((await dao.search('сдохнет')).keys, isNot(contains(nid)));
   });
 
+  // ---------- v1.9.25: теги заметки в редакторе ----------
+  testWidgets('note tags editor: create+assign persists into sealed meta',
+      (tester) async {
+    const nid = '01TAGEDITOR00000000000001';
+    await dao.upsertDecrypted(
+        id: nid,
+        kind: 'note',
+        envelopeB64: core.sealNote(nid, _mk, 'тело', metaOf('тело')),
+        openMeta: const {},
+        version: 1,
+        syncedVersion: 1,
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        dirty: false,
+        text: 'тело',
+        meta: metaOf('тело'));
+    final container = ProviderContainer(overrides: [
+      databaseProvider.overrideWithValue(db),
+      mkSessionProvider.overrideWithValue(session),
+    ]);
+    addTearDown(container.dispose);
+    await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(home: EditorScreen(noteId: nid))));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('note-tag-add')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('note-tag-add')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('tag-pick-field')), 'важное');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('tag-pick-create')));
+    await tester.pumpAndSettle();
+    // чип назначен в UI
+    expect(find.byKey(const Key('note-tag-важное')), findsOneWidget);
+    // и персистнулся в запечатанную мету заметки + FTS
+    await tester.runAsync(() async {
+      final row = await (db.select(db.items)
+            ..where((tbl) => tbl.id.equals(nid)))
+          .getSingle();
+      final un = core.unsealNote(nid, _mk, row.bodyEnvelopeB64);
+      expect((un.meta['tags'] as List), contains('важное'));
+      // тег создан и в справочнике
+      final tagRows = await (db.select(db.items)
+            ..where((tbl) => tbl.kind.equals('tag')))
+          .get();
+      expect(tagRows, hasLength(1));
+    });
+  });
+
+  testWidgets('note tags editor: chip delete removes tag', (tester) async {
+    const nid = '01TAGEDITOR00000000000002';
+    final m = metaOf('заметка')..['tags'] = ['урод'];
+    await dao.upsertDecrypted(
+        id: nid,
+        kind: 'note',
+        envelopeB64: core.sealNote(nid, _mk, 'заметка', m),
+        openMeta: const {},
+        version: 1,
+        syncedVersion: 1,
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        dirty: false,
+        text: 'заметка',
+        meta: m);
+    final container = ProviderContainer(overrides: [
+      databaseProvider.overrideWithValue(db),
+      mkSessionProvider.overrideWithValue(session),
+    ]);
+    addTearDown(container.dispose);
+    await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(home: EditorScreen(noteId: nid))));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('note-tag-урод')), findsOneWidget);
+    tester.widget<InputChip>(find.byKey(const Key('note-tag-урод')))
+        .onDeleted!();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('note-tag-урод')), findsNothing);
+    await tester.runAsync(() async {
+      final row = await (db.select(db.items)
+            ..where((tbl) => tbl.id.equals(nid)))
+          .getSingle();
+      final un = core.unsealNote(nid, _mk, row.bodyEnvelopeB64);
+      expect((un.meta['tags'] as List), isEmpty);
+    });
+  });
+
   // ---------- MAJOR-1 ----------
   testWidgets('editor: immediate dispose after typing still writes drift',
       (tester) async {
