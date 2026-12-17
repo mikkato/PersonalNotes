@@ -205,8 +205,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // MAJOR-1: backgrounding must never lose edits (Android can kill us there)
+    // v2.0.5: hidden/detached — тоже точки сброса: при удалении задачи из
+    // recents на Android процесс может быть убит без полного прохода
+    // paused, но hidden/detached приходят хотя бы перед смертью; любой
+    // «остывающий» состояние обязан сохранить буфер.
     if (state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.paused) {
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
       _debounce?.cancel();
       _flushSynced();
     }
@@ -386,7 +392,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                           controller: _ctl,
                           onChanged: (_) => _onChanged(''),
                           readOnly: false,
-                          wordWrap: false,
+                          // v2.0.5: автоперенос строки по границе экрана —
+                          // заметки читаются без горизонтального скролла.
+                          // Номера строк (DefaultCodeLineNumber) остаются:
+                          // индикатор в Row слева и не зависит от wordWrap.
+                          wordWrap: true,
                           indicatorBuilder: (context, editingController,
                                   chunkController, notifier) =>
                               Row(children: [

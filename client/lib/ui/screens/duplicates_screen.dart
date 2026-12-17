@@ -4,10 +4,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../llm/dedup.dart';
 import '../../state/providers.dart';
 import '../../util/applog.dart';
+import 'ai_duplicates_screen.dart' show createMergedNote;
 import 'editor_screen.dart';
+import 'notes_list.dart' show moveToTrash;
+import '../snack.dart';
 
 /// v1.7.3 «Похожие заметки» — локальный поиск повторов без LLM и сети.
-/// Только показывает; ничего не меняет и не удаляет.
+/// v2.0.5: слияние пар детерминированно (mergePairText, без LLM): новая
+/// заметка + оригиналы в корзину.
 class DuplicatesScreen extends ConsumerStatefulWidget {
   const DuplicatesScreen({super.key});
 
@@ -59,6 +63,50 @@ class _DuplicatesScreenState extends ConsumerState<DuplicatesScreen> {
   void _open(String id) {
     Navigator.of(context).push(MaterialPageRoute(
         builder: (_) => EditorScreen(noteId: id)));
+  }
+
+  /// v2.0.5: слияние пары без LLM. Предпросмотр → новая заметка со слитым
+  /// текстом → оригиналы в корзину (moveToTrash) → пара убрана из списка.
+  Future<void> _merge(SimilarPair p) async {
+    final notes = ref.read(notesProvider).allLive;
+    final a = notes[p.aId];
+    final b = notes[p.bId];
+    if (a == null || b == null || a.undecryptable || b.undecryptable) return;
+    final text = mergePairText(a.text, b.text);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Слить заметки?'),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 320),
+          child: SingleChildScrollView(
+              child: Text(
+                  'Будет создана новая заметка с объединённым содержанием '
+                  '(${text.length} симв.). Оригиналы уйдут в корзину.\n\n'
+                  'Предпросмотр:\n$text',
+                  maxLines: 30,
+                  overflow: TextOverflow.ellipsis)),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('Отмена')),
+          FilledButton(
+              key: const Key('dupm-merge-confirm'),
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Слить и удалить оригиналы')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await createMergedNote(ref, text);
+    await moveToTrash(ref, a);
+    await moveToTrash(ref, b);
+    if (!mounted) return;
+    setState(() => _pairs = _pairs!.where((x) => x != p).toList());
+    ScaffoldMessenger.of(context).showPnSnack(SnackBar(
+        key: const Key('dupm-toast'),
+        content: const Text('Слито, оригиналы в корзине')));
   }
 
   @override
@@ -128,7 +176,19 @@ class _DuplicatesScreenState extends ConsumerState<DuplicatesScreen> {
                                 overflow: TextOverflow.ellipsis),
                             subtitle: Text(
                                 'совпадение ${(p.score * 100).round()}%'),
-                            trailing: const Icon(Icons.chevron_right),
+                            // v2.0.5: кнопка слияния прямо на паре
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                TextButton.icon(
+                                  key: Key('dupm-merge-${p.aId}-${p.bId}'),
+                                  onPressed: () => _merge(p),
+                                  icon: const Icon(Icons.merge_type),
+                                  label: const Text('Слить'),
+                                ),
+                                const Icon(Icons.chevron_right),
+                              ],
+                            ),
                             onTap: () => _open(p.aId),
                             onLongPress: () => _open(p.bId),
                           );

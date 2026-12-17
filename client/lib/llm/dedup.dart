@@ -19,6 +19,44 @@ double jaccard(Set<String> a, Set<String> b) {
   return inter / (a.length + b.length - inter);
 }
 
+String _normPara(String p) => p.trim().toLowerCase().replaceAll(_ws, ' ');
+
+/// Блоки, разделённые пустой строкой (одна и более пустых строк между ними).
+List<String> _paragraphs(String text) => text
+    .split(RegExp(r'\n[ \t]*\n+'))
+    .map((p) => p.trim())
+    .where((p) => p.isNotEmpty)
+    .toList();
+
+String? _firstLine(String text) {
+  for (final line in text.split('\n')) {
+    final t = line.trim();
+    if (t.isNotEmpty) return t;
+  }
+  return null;
+}
+
+/// v2.0.5: Детерминированное слияние пары БЕЗ LLM. Заголовок — первая строка
+/// более длинной заметки (при равенстве длины — первой, она «раньше»); тело —
+/// первая заметка целиком + абзацы второй (блоки через пустую строку),
+/// нормализованно (trim, lowercase, схлопнутые пробелы) отсутствующие в первой.
+/// Полностью совпадающие абзацы пропускаются. Чистая функция — для теста и
+/// экрана.
+String mergePairText(String a, String b) {
+  final longer = b.trim().length > a.trim().length ? b : a;
+  final merged = <String>[];
+  final seen = <String>{};
+  void add(String p) {
+    if (seen.add(_normPara(p))) merged.add(p);
+  }
+
+  final title = _firstLine(longer);
+  if (title != null) add(title);
+  for (final p in _paragraphs(a)) add(p);
+  for (final p in _paragraphs(b)) add(p);
+  return merged.join('\n\n');
+}
+
 class SimilarPair {
   final String aId;
   final String bId;
