@@ -283,46 +283,87 @@ class _NotesListScreenState extends ConsumerState<NotesListScreen> {
               PopupMenuItem(value: SortMode.alphaDesc, child: Text('Я→А')),
             ],
           ),
+          // v2.0.6 (UI/UX-рой): раньше папка-фильтр и тег-фильтр шли
+          // иконками folder_outlined/label_outline — теми же, что пункты
+          // rail «Папки»/«Теги» (управление экранами). Юзер не мог
+          // отличить «отфильтровать список» от «открыть экран». Теперь
+          // оба фильтра — одно меню «Фильтры» (filter_alt): минус одна
+          // иконка в тесной средней колонке (wide midW≈300), плюс
+          // различимая семантика. I6 сохранён: активный фильтр —
+          // первичный цвет + список активных в tooltip.
           PopupMenuButton<String>(
-            // I6: активный фильтр виден (первичный цвет + имя в tooltip)
-            icon: Icon(Icons.folder_outlined,
-                color: notifier.folderFilter != null
+            key: const Key('filters-menu'),
+            icon: Icon(Icons.filter_alt_outlined,
+                color: notifier.folderFilter != null ||
+                        notifier.tagFilter.isNotEmpty
                     ? Theme.of(context).colorScheme.primary
                     : null),
-            tooltip: notifier.folderFilter == null
-                ? 'Папка'
-                : (notifier.folderFilter!.isEmpty
-                    ? 'Фильтр: без папки'
-                    : 'Фильтр: папка'),
-            onSelected: (v) => notifier.setFolderFilter(v == '__all__' ? null : (v.isEmpty ? '' : v)),
+            tooltip: () {
+              final parts = <String>[
+                if (notifier.folderFilter != null)
+                  notifier.folderFilter!.isEmpty
+                      ? 'папка: без папки'
+                      : 'папка: ${ref.watch(foldersProvider).where((f) => f.id == notifier.folderFilter).firstOrNull?.title ?? '?'}',
+                if (notifier.tagFilter.isNotEmpty)
+                  'теги: ${notifier.tagFilter.length} '
+                      '${pluralRu(notifier.tagFilter.length, "тег", "тега", "тегов")}',
+              ];
+              return parts.isEmpty
+                  ? 'Фильтры'
+                  : 'Фильтры: ${parts.join(' · ')}';
+            }(),
+            onSelected: (v) async {
+              if (v == '__tags__') {
+                final picked = await showModalBottomSheet<Set<String>>(
+                  context: context,
+                  showDragHandle: true, // brief §2.4 M3 sheet
+                  useSafeArea: true,
+                  isScrollControlled: true,
+                  builder: (_) => _TagFilterSheet(
+                      tags: tags.map((t) => t.title).toList(),
+                      initial: notifier.tagFilter),
+                );
+                if (picked != null) notifier.setTagFilter(picked);
+                return;
+              }
+              if (v == '__clear_filters__') {
+                _searchCtl.clear();
+                notifier.setQuery('');
+                notifier.setTagFilter({});
+                notifier.setFolderFilter(null);
+                return;
+              }
+              notifier.setFolderFilter(
+                  v == '__all__' ? null : (v.isEmpty ? '' : v));
+            },
             itemBuilder: (_) => [
+              PopupMenuItem(
+                  enabled: false,
+                  child: Text('Папка',
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: Theme.of(context).colorScheme.primary))),
               const PopupMenuItem(value: '__all__', child: Text('Все папки')),
               const PopupMenuItem(value: '', child: Text('Без папки')),
               for (final f in ref.watch(foldersProvider))
-                PopupMenuItem(value: f.id, child: Text(f.title)),
+                PopupMenuItem(
+                    value: f.id,
+                    child: Text(notifier.folderFilter == f.id
+                        ? '✓ ${f.title}'
+                        : f.title)),
+              const PopupMenuDivider(),
+              PopupMenuItem(
+                  value: '__tags__',
+                  child: Text(notifier.tagFilter.isEmpty
+                      ? 'Теги…'
+                      : '✓ Теги (${notifier.tagFilter.length})…')),
+              if (notifier.folderFilter != null ||
+                  notifier.tagFilter.isNotEmpty) ...[
+                const PopupMenuDivider(),
+                const PopupMenuItem(
+                    value: '__clear_filters__', child: Text('Сбросить фильтры')),
+              ],
             ],
-          ),
-          IconButton(
-            icon: Icon(Icons.label_outline,
-                color: notifier.tagFilter.isNotEmpty
-                    ? Theme.of(context).colorScheme.primary
-                    : null),
-            tooltip: notifier.tagFilter.isEmpty
-                ? 'Теги'
-                : 'Фильтр: ${notifier.tagFilter.length} '
-                    '${pluralRu(notifier.tagFilter.length, "тег", "тега", "тегов")}',
-            onPressed: () async {
-              final picked = await showModalBottomSheet<Set<String>>(
-                context: context,
-                showDragHandle: true, // brief §2.4 M3 sheet
-                useSafeArea: true,
-                isScrollControlled: true,
-                builder: (_) => _TagFilterSheet(
-                    tags: tags.map((t) => t.title).toList(),
-                    initial: notifier.tagFilter),
-              );
-              if (picked != null) notifier.setTagFilter(picked);
-            },
           ),
           // v1.9.12: умные дубликаты содержимого (ИИ-подтверждение + слияние)
           IconButton(
