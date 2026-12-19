@@ -20,9 +20,9 @@ dependencies:
 
   # core (design §5; argon2/pointycastle live inside pncore)
   flutter_riverpod: ^2.6.1
-  drift: ^2.26.0
-  drift_flutter: ^0.2.4
-  sqlite3_flutter_libs: ^0.5.32
+  drift: ^2.35.4
+  drift_flutter: ^0.3.1
+  sqlite3_flutter_libs: ^0.6.0+eol
   # deviation: design froze re_editor ^0.3.5 / re_highlight ^0.0.5 — those
   # versions do not exist on pub.dev; 0.3.1 breaks on Flutter 3.50 (missing
   # TextInputClient.onFocusReceived), so nearest compatible is 0.10.0 / 0.0.3.
@@ -60,10 +60,10 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
-  drift_dev: ^2.26.0
-  build_runner: ^2.4.13
+  drift_dev: ^2.35.3
+  build_runner: ^2.17.1
   # direct import in tests for the Windows sqlite3.dll loader override
-  sqlite3: ^2.9.4
+  sqlite3: ^3.9.2
 
 # deviation: latest shared_preferences_android/path_provider_android embed the
 # `jni` plugin, whose android build needs NDK (not installed here, owner
