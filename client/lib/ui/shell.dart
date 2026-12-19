@@ -8,7 +8,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../crypto/biometric_unlock.dart';
 import '../state/providers.dart';
 import '../storage/local_storage.dart';
-import 'lock_button.dart';
 import '../util/applog.dart';
 import 'pane_widths.dart';
 import 'screens/editor_screen.dart';
@@ -260,10 +259,15 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
         appBar: AppBar(
           title: const Text('Заметки'),
           actions: [
-            const LockButton(),
+            // v2.0.6: дубль замка снят — LockButton живёт в AppBar списка
+            // (ряд поиска) и виден на всех ширинах; два замка друг под
+            // другом были чистым дублированием.
+            // v2.0.6: навигация в корзину ≠ строчное действие «в корзину»:
+            // инвентарная коробка вместо delete_outline, чтобы не путать
+            // экран-пункт с корзинами в строках заметок.
             IconButton(
               key: const Key('trash-entry'),
-              icon: const Icon(Icons.delete_outline),
+              icon: const Icon(Icons.inventory_2_outlined),
               tooltip: 'Корзина',
               onPressed: () => Navigator.of(context).push(MaterialPageRoute(
                   builder: (_) => const TrashScreen())),
@@ -324,8 +328,12 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
               destinations: const [
                 NavigationRailDestination(
                     icon: Icon(Icons.edit_note), label: Text('Заметки')),
+                // v2.0.6: инвентарная коробка, как и вход в корзину на
+                // телефоне — delete_outline остаётся только строчным
+                // действием «удалить заметку»
                 NavigationRailDestination(
-                    icon: Icon(Icons.delete_outline), label: Text('Корзина')),
+                    icon: Icon(Icons.inventory_2_outlined),
+                    label: Text('Корзина')),
                 NavigationRailDestination(
                     icon: Icon(Icons.label_outline), label: Text('Теги')),
                 NavigationRailDestination(
@@ -343,6 +351,8 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         // v1.6: «О программе» под Настройками rail
+                        // (about-entry существует и в узком AppBar — ветки
+                        //  взаимоисключающие, коллизии в дереве нет)
                         IconButton(
                           key: const Key('about-entry'),
                           icon: const Icon(Icons.info_outline),
@@ -352,7 +362,9 @@ class _ShellScreenState extends ConsumerState<ShellScreen>
                                   builder: (_) => const AboutScreen())),
                         ),
                         const SizedBox(height: 8),
+                        // v2.0.6: единый key нового FAB в обеих ветках
                         FloatingActionButton(
+                            key: const Key('new-note'),
                             heroTag: 'rail-new',
                             onPressed: () => _createNote(wide),
                             child: const Icon(Icons.add)),
